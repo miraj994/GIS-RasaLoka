@@ -1,0 +1,95 @@
+export type UserRole = 'customer' | 'admin';
+
+export interface UserProfile {
+  user_id: string;
+  nama: string;
+  email: string;
+  role: UserRole;
+}
+
+export interface Restaurant {
+  restaurant_id: string;
+  nama: string;
+  alamat: string;
+  kategori: string;
+  rating: number;
+  jam_buka: string;
+  latitude: number;
+  longitude: number;
+  image_key: string;
+  foto_url?: string | null;
+  is_open: boolean;
+  /** Jarak garis lurus (Haversine / PostGIS ST_Distance) dalam km */
+  jarak_km?: number;
+}
+
+export interface FoodItem {
+  food_id: string;
+  restaurant_id: string;
+  nama_makanan: string;
+  harga: number;
+  foto: string;
+  deskripsi: string;
+  kategori: string;
+  is_available: boolean;
+}
+
+export interface Courier {
+  courier_id: string;
+  nama: string;
+  nomor_telepon: string;
+  kendaraan: string;
+  plat_nomor: string;
+  is_available: boolean;
+}
+
+export type OrderStatus =
+  | 'Menunggu Konfirmasi'
+  | 'Sedang Disiapkan'
+  | 'Dalam Pengantaran'
+  | 'Selesai'
+  | 'Dibatalkan';
+
+export interface OrderDetail {
+  detail_id: string;
+  order_id: string;
+  food_id: string;
+  nama_makanan: string;
+  jumlah: number;
+  harga: number;
+}
+
+export interface Order {
+  order_id: string;
+  order_code: string;
+  user_id: string | null;
+  customer_name: string;
+  restaurant_id: string;
+  courier_id: string | null;
+  tanggal: string;
+  subtotal: number;
+  ongkir: number;
+  total: number;
+  jarak_km: number;
+  alamat_pengiriman: string;
+  delivery_lat: number;
+  delivery_lng: number;
+  metode_pembayaran: string;
+  status: OrderStatus;
+  items?: OrderDetail[];
+}
+
+export interface DeliveryLocation {
+  delivery_id: string;
+  order_id: string;
+  latitude: number;
+  longitude: number;
+  timestamp: string;
+}
+
+export interface CartItem {
+  food: FoodItem;
+  restaurant_id: string;
+  quantity: number;
+  note?: string;
+}

@@ -17,7 +17,8 @@ import { OfflineBanner } from '@/components/OfflineBanner';
 import { getFoodImageSource } from '@/constants/assets';
 import { Palette, Radius } from '@/constants/theme';
 import { useApp } from '@/context/AppContext';
-import { fetchRoadRoute, formatDistance, type RouteResult } from '@/lib/gis';
+import { fetchRoadRoute } from '@/lib/api';
+import { formatDistance, type RouteResult } from '@/lib/gis';
 
 const RADIUS_OPTIONS: { label: string; km: number | null }[] = [
   { label: 'Semua', km: null },

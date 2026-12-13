@@ -7,9 +7,9 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { LeafletMap, type MapMarkerItem } from '@/components/LeafletMap';
 import { Palette, Radius } from '@/constants/theme';
 import { useApp } from '@/context/AppContext';
+import { fetchRoadRoute } from '@/lib/api';
 import {
   estimateDeliveryMinutes,
-  fetchRoadRoute,
   formatDistance,
   interpolateAlongRoute,
   type Coordinates,

@@ -66,50 +66,6 @@ export function formatRupiah(amount: number): string {
 }
 
 /**
- * Mengambil rute jaringan jalan nyata dari layanan OSRM (berbasis OpenStreetMap).
- * Jika API OSRM sedang tidak terjangkau / offline, otomatis fallback ke garis lurus Haversine.
- */
-export async function fetchRoadRoute(from: Coordinates, to: Coordinates): Promise<RouteResult> {
-  const haversineKm = calculateHaversineKm(from, to);
-  const fallback: RouteResult = {
-    distanceKm: haversineKm,
-    durationMin: estimateDeliveryMinutes(haversineKm),
-    coordinates: [from, to],
-    source: 'haversine-fallback',
-  };
-
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    const url =
-      `https://router.project-osrm.org/route/v1/driving/` +
-      `${from.longitude},${from.latitude};${to.longitude},${to.latitude}` +
-      `?overview=full&geometries=geojson`;
-
-    const res = await fetch(url, { signal: controller.signal });
-    clearTimeout(timer);
-
-    if (!res.ok) return fallback;
-    const json = await res.json();
-    const route = json?.routes?.[0];
-    if (!route?.geometry?.coordinates?.length) return fallback;
-
-    const coords: Coordinates[] = route.geometry.coordinates.map(
-      ([lng, lat]: [number, number]) => ({ latitude: lat, longitude: lng })
-    );
-
-    return {
-      distanceKm: Number((route.distance / 1000).toFixed(2)),
-      durationMin: Math.max(3, Math.ceil(route.duration / 60) + 4),
-      coordinates: coords,
-      source: 'osrm',
-    };
-  } catch {
-    return fallback;
-  }
-}
-
-/**
  * Mengambil titik koordinat sepanjang rute berdasarkan progress (0..1) untuk simulasi pergerakan kurir.
  */
 export function interpolateAlongRoute(routeCoords: Coordinates[], progress: number): Coordinates {

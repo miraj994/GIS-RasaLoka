@@ -19,8 +19,23 @@ import {
   SEED_RESTAURANTS,
   SEED_USERS,
 } from '@/data/seed';
+import {
+  API_CONFIG,
+  apiAssignCourier,
+  apiCreateOrder,
+  apiFetchDatasets,
+  apiFetchNearestRestaurants,
+  apiFindUserByEmail,
+  apiInsertDeliveryLocation,
+  apiSubscribeRealtime,
+  apiToggleFoodAvailable,
+  apiToggleRestaurantOpen,
+  apiUpdateOrderStatus,
+  apiUpsertFood,
+  apiUpsertRestaurant,
+  apiUpsertUser,
+} from '@/lib/api';
 import { calculateHaversineKm, type Coordinates } from '@/lib/gis';
-import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import type {
   CartItem,
   Courier,
@@ -196,65 +211,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setGpsStatus('fallback');
   }, []);
 
-  // Muat data dari Supabase (PostGIS) jika terkonfigurasi & online, atau fallback cache lokal
+  // Muat data dari API Supabase (PostGIS) jika terkonfigurasi & online, atau fallback cache lokal
   const refreshData = useCallback(async () => {
-    if (!supabase || !isOnline) return;
+    if (!API_CONFIG.supabaseConfigured || !isOnline) return;
     try {
-      const { data: rpcRestos, error: rpcErr } = await supabase.rpc('get_nearest_restaurants', {
-        user_lat: userLocation.latitude,
-        user_lng: userLocation.longitude,
-        radius_meters: 10000,
-      });
-
-      if (!rpcErr && Array.isArray(rpcRestos) && rpcRestos.length > 0) {
-        const normalized: Restaurant[] = rpcRestos.map((r: Record<string, unknown>) => ({
-          restaurant_id: String(r.restaurant_id),
-          nama: String(r.nama),
-          alamat: String(r.alamat),
-          kategori: String(r.kategori),
-          rating: Number(r.rating ?? 4.7),
-          jam_buka: String(r.jam_buka ?? '09:00 - 21:00'),
-          latitude: Number(r.latitude),
-          longitude: Number(r.longitude),
-          image_key: String(r.image_key ?? 'alas-daun'),
-          is_open: Boolean(r.is_open),
-          jarak_km: r.jarak_km !== undefined ? Number(r.jarak_km) : undefined,
-        }));
-        setRawRestaurants(normalized);
-        await AsyncStorage.setItem(STORAGE_KEYS.restaurants, JSON.stringify(normalized));
+      const nearest = await apiFetchNearestRestaurants(
+        userLocation.latitude,
+        userLocation.longitude,
+        10000
+      );
+      if (nearest) {
+        setRawRestaurants(nearest);
+        await AsyncStorage.setItem(STORAGE_KEYS.restaurants, JSON.stringify(nearest));
       }
 
-      const [foodsRes, couriersRes, ordersRes, detailsRes, locRes] = await Promise.all([
-        supabase.from('foods').select('*'),
-        supabase.from('couriers').select('*'),
-        supabase.from('orders').select('*').order('tanggal', { ascending: false }),
-        supabase.from('order_details').select('*'),
-        supabase.from('delivery_locations').select('*').order('timestamp', { ascending: false }),
-      ]);
-
-      if (!foodsRes.error && foodsRes.data?.length) {
-        setFoods(foodsRes.data as FoodItem[]);
-        await AsyncStorage.setItem(STORAGE_KEYS.foods, JSON.stringify(foodsRes.data));
+      const datasets = await apiFetchDatasets();
+      if (datasets.foods) {
+        setFoods(datasets.foods);
+        await AsyncStorage.setItem(STORAGE_KEYS.foods, JSON.stringify(datasets.foods));
       }
-      if (!couriersRes.error && couriersRes.data?.length) {
-        setCouriers(couriersRes.data as Courier[]);
+      if (datasets.couriers) {
+        setCouriers(datasets.couriers);
       }
-      if (!ordersRes.error && ordersRes.data?.length) {
-        const detailsMap = new Map<string, Order['items']>();
-        for (const d of (detailsRes.data ?? []) as NonNullable<Order['items']>) {
-          const list = detailsMap.get(d.order_id) ?? [];
-          list.push(d);
-          detailsMap.set(d.order_id, list);
-        }
-        const mergedOrders = (ordersRes.data as Order[]).map((o) => ({
-          ...o,
-          items: detailsMap.get(o.order_id) ?? [],
-        }));
-        setOrders(mergedOrders);
-        await AsyncStorage.setItem(STORAGE_KEYS.orders, JSON.stringify(mergedOrders));
+      if (datasets.orders) {
+        setOrders(datasets.orders);
+        await AsyncStorage.setItem(STORAGE_KEYS.orders, JSON.stringify(datasets.orders));
       }
-      if (!locRes.error && locRes.data?.length) {
-        setDeliveryLocations(locRes.data as DeliveryLocation[]);
+      if (datasets.deliveryLocations) {
+        setDeliveryLocations(datasets.deliveryLocations);
       }
     } catch {
       // Tetap gunakan data cache/seed jika request gagal
@@ -292,41 +276,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [refreshLocation]);
 
   useEffect(() => {
-    if (isHydrated && isSupabaseConfigured && isOnline) {
+    if (isHydrated && API_CONFIG.supabaseConfigured && isOnline) {
       Promise.resolve().then(() => refreshData());
     }
   }, [isHydrated, isOnline, refreshData]);
 
-  // Realtime subscription untuk update posisi kurir & status pesanan dari Supabase
+  // Realtime subscription untuk update posisi kurir & status pesanan dari API Supabase
   useEffect(() => {
-    if (!supabase || !isOnline) return;
-    const channel = supabase
-      .channel('rasaloka-realtime')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'delivery_locations' },
-        (payload) => {
-          const row = payload.new as DeliveryLocation | undefined;
-          if (!row?.delivery_id) return;
-          setDeliveryLocations((prev) => [row, ...prev.filter((d) => d.delivery_id !== row.delivery_id)]);
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'orders' },
-        (payload) => {
-          const updated = payload.new as Order | undefined;
-          if (!updated?.order_id) return;
-          setOrders((prev) =>
-            prev.map((o) => (o.order_id === updated.order_id ? { ...o, ...updated } : o))
-          );
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase?.removeChannel(channel);
-    };
+    if (!API_CONFIG.supabaseConfigured || !isOnline) return;
+    return apiSubscribeRealtime({
+      onDeliveryLocation: (row) => {
+        setDeliveryLocations((prev) => [
+          row,
+          ...prev.filter((d) => d.delivery_id !== row.delivery_id),
+        ]);
+      },
+      onOrderUpdate: (updated) => {
+        setOrders((prev) =>
+          prev.map((o) => (o.order_id === updated.order_id ? { ...o, ...updated } : o))
+        );
+      },
+    });
   }, [isOnline]);
 
   // Hitung jarak Haversine & urutkan restoran terdekat secara reaktif
@@ -348,20 +318,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, error: 'Email dan kata sandi wajib diisi.' };
     }
 
-    if (supabase && isOnline) {
-      const { data } = await supabase
-        .from('users')
-        .select('user_id, nama, email, role')
-        .eq('email', cleanEmail)
-        .maybeSingle();
-
+    if (API_CONFIG.supabaseConfigured && isOnline) {
+      const data = await apiFindUserByEmail(cleanEmail);
       if (data) {
-        const profile: UserProfile = {
-          user_id: data.user_id,
-          nama: data.nama,
-          email: data.email,
-          role,
-        };
+        const profile: UserProfile = { ...data, role };
         setUser(profile);
         await AsyncStorage.setItem(STORAGE_KEYS.user, JSON.stringify(profile));
         return { ok: true };
@@ -398,24 +358,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         role,
       };
 
-      if (supabase && isOnline) {
+      if (API_CONFIG.supabaseConfigured && isOnline) {
         try {
-          const { data } = await supabase
-            .from('users')
-            .upsert(
-              {
-                nama: cleanName,
-                email: cleanEmail,
-                password_hash: 'demo_hashed',
-                role,
-              },
-              { onConflict: 'email' }
-            )
-            .select('user_id, nama, email, role')
-            .single();
-          if (data) {
-            newUser.user_id = data.user_id;
-          }
+          const data = await apiUpsertUser(cleanName, cleanEmail, role);
+          if (data) newUser.user_id = data.user_id;
         } catch {
           // Gunakan user lokal jika insert gagal
         }
@@ -553,40 +499,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         items,
       };
 
-      if (supabase) {
+      if (API_CONFIG.supabaseConfigured) {
         try {
-          const { data: insertedOrder } = await supabase
-            .from('orders')
-            .insert({
-              order_code: newOrder.order_code,
-              customer_name: newOrder.customer_name,
-              restaurant_id: newOrder.restaurant_id,
-              courier_id: newOrder.courier_id,
-              subtotal: newOrder.subtotal,
-              ongkir: newOrder.ongkir,
-              total: newOrder.total,
-              jarak_km: newOrder.jarak_km,
-              alamat_pengiriman: newOrder.alamat_pengiriman,
-              delivery_lat: newOrder.delivery_lat,
-              delivery_lng: newOrder.delivery_lng,
-              metode_pembayaran: newOrder.metode_pembayaran,
-              status: newOrder.status,
-            })
-            .select()
-            .single();
-
-          if (insertedOrder?.order_id) {
-            newOrder.order_id = insertedOrder.order_id;
-            await supabase.from('order_details').insert(
-              items.map((it) => ({
-                order_id: insertedOrder.order_id,
-                food_id: it.food_id,
-                nama_makanan: it.nama_makanan,
-                jumlah: it.jumlah,
-                harga: it.harga,
-              }))
-            );
-          }
+          const remoteOrderId = await apiCreateOrder(newOrder, items);
+          if (remoteOrderId) newOrder.order_id = remoteOrderId;
         } catch {
           // Tetap simpan order ke state lokal untuk kelancaran demo
         }
@@ -606,8 +522,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const next = orders.map((o) => (o.order_id === orderId ? { ...o, status } : o));
       setOrders(next);
       await AsyncStorage.setItem(STORAGE_KEYS.orders, JSON.stringify(next));
-      if (supabase && isOnline) {
-        await supabase.from('orders').update({ status }).eq('order_id', orderId);
+      if (API_CONFIG.supabaseConfigured && isOnline) {
+        await apiUpdateOrderStatus(orderId, status);
       }
     },
     [orders, isOnline]
@@ -622,11 +538,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       );
       setOrders(next);
       await AsyncStorage.setItem(STORAGE_KEYS.orders, JSON.stringify(next));
-      if (supabase && isOnline) {
-        await supabase
-          .from('orders')
-          .update({ courier_id: courierId, status: 'Dalam Pengantaran' })
-          .eq('order_id', orderId);
+      if (API_CONFIG.supabaseConfigured && isOnline) {
+        await apiAssignCourier(orderId, courierId);
       }
     },
     [orders, isOnline]
@@ -642,12 +555,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         timestamp: new Date().toISOString(),
       };
       setDeliveryLocations((prev) => [loc, ...prev]);
-      if (supabase && isOnline) {
-        await supabase.from('delivery_locations').insert({
-          order_id: orderId,
-          latitude: coords.latitude,
-          longitude: coords.longitude,
-        });
+      if (API_CONFIG.supabaseConfigured && isOnline) {
+        await apiInsertDeliveryLocation(orderId, coords);
       }
     },
     [isOnline]
@@ -665,33 +574,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setRawRestaurants(next);
       await AsyncStorage.setItem(STORAGE_KEYS.restaurants, JSON.stringify(next));
 
-      if (supabase && isOnline) {
-        if (isEdit) {
-          await supabase
-            .from('restaurants')
-            .update({
-              nama: record.nama,
-              alamat: record.alamat,
-              kategori: record.kategori,
-              jam_buka: record.jam_buka,
-              latitude: record.latitude,
-              longitude: record.longitude,
-              is_open: record.is_open,
-            })
-            .eq('restaurant_id', id);
-        } else {
-          await supabase.from('restaurants').insert({
-            nama: record.nama,
-            alamat: record.alamat,
-            kategori: record.kategori,
-            rating: record.rating,
-            jam_buka: record.jam_buka,
-            latitude: record.latitude,
-            longitude: record.longitude,
-            image_key: record.image_key,
-            is_open: record.is_open,
-          });
-        }
+      if (API_CONFIG.supabaseConfigured && isOnline) {
+        await apiUpsertRestaurant(record, isEdit);
       }
     },
     [rawRestaurants, isOnline]
@@ -707,11 +591,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       );
       setRawRestaurants(next);
       await AsyncStorage.setItem(STORAGE_KEYS.restaurants, JSON.stringify(next));
-      if (supabase && isOnline) {
-        await supabase
-          .from('restaurants')
-          .update({ is_open: nextVal })
-          .eq('restaurant_id', restaurantId);
+      if (API_CONFIG.supabaseConfigured && isOnline) {
+        await apiToggleRestaurantOpen(restaurantId, nextVal);
       }
     },
     [rawRestaurants, isOnline]
@@ -729,29 +610,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setFoods(next);
       await AsyncStorage.setItem(STORAGE_KEYS.foods, JSON.stringify(next));
 
-      if (supabase && isOnline) {
-        if (isEdit) {
-          await supabase
-            .from('foods')
-            .update({
-              nama_makanan: record.nama_makanan,
-              harga: record.harga,
-              deskripsi: record.deskripsi,
-              kategori: record.kategori,
-              is_available: record.is_available,
-            })
-            .eq('food_id', id);
-        } else {
-          await supabase.from('foods').insert({
-            restaurant_id: record.restaurant_id,
-            nama_makanan: record.nama_makanan,
-            harga: record.harga,
-            foto: record.foto,
-            deskripsi: record.deskripsi,
-            kategori: record.kategori,
-            is_available: record.is_available,
-          });
-        }
+      if (API_CONFIG.supabaseConfigured && isOnline) {
+        await apiUpsertFood(record, isEdit);
       }
     },
     [foods, isOnline]
@@ -767,11 +627,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       );
       setFoods(next);
       await AsyncStorage.setItem(STORAGE_KEYS.foods, JSON.stringify(next));
-      if (supabase && isOnline) {
-        await supabase
-          .from('foods')
-          .update({ is_available: nextVal })
-          .eq('food_id', foodId);
+      if (API_CONFIG.supabaseConfigured && isOnline) {
+        await apiToggleFoodAvailable(foodId, nextVal);
       }
     },
     [foods, isOnline]
@@ -783,7 +640,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         user,
         isHydrated,
         isOnline,
-        isUsingLiveSupabase: isSupabaseConfigured,
+        isUsingLiveSupabase: API_CONFIG.supabaseConfigured,
         gpsStatus,
         userLocation,
         locationAddress,

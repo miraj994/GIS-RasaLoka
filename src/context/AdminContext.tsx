@@ -1,4 +1,13 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { UNLA_COORDS } from '../constants/assets';
 import {
   apiAssignCourierToOrder,
   apiCreateFood,
@@ -8,12 +17,18 @@ import {
   apiFetchAdminSnapshot,
   apiInsertDeliveryLocation,
   apiLoginAdmin,
+  apiSetCourierAvailability,
   apiSubscribeAdminRealtime,
   apiUpdateFood,
   apiUpdateOrderStatus,
   apiUpdateRestaurant,
+  fetchRoadRoute,
 } from '../lib/api';
-import type { Coordinates } from '../lib/gis';
+import {
+  calculateHaversineKm,
+  interpolateAlongRoute,
+  type Coordinates,
+} from '../lib/gis';
 import type {
   Courier,
   DeliveryLocation,
@@ -34,6 +49,18 @@ export interface ToastMessage {
   text: string;
 }
 
+export interface ActiveDeliverySim {
+  orderId: string;
+  routeCoords: Coordinates[];
+  routeSource: 'osrm' | 'haversine-fallback';
+  distanceKm: number;
+  durationMin: number;
+  progress: number;
+  currentCoords: Coordinates;
+  isRunning: boolean;
+  speed: 1 | 2;
+}
+
 interface AdminContextValue {
   adminUser: UserProfile | null;
   restaurants: Restaurant[];
@@ -41,6 +68,7 @@ interface AdminContextValue {
   couriers: Courier[];
   orders: Order[];
   deliveryLocations: DeliveryLocation[];
+  simulations: Record<string, ActiveDeliverySim>;
   loading: boolean;
   error: string | null;
   realtimeStatus: 'connected' | 'connecting' | 'offline';
@@ -61,6 +89,11 @@ interface AdminContextValue {
   assignCourier: (orderId: string, courierId: string) => Promise<void>;
   pushCourierPosition: (orderId: string, coords: Coordinates) => Promise<void>;
   getLatestCourierLocation: (orderId: string) => DeliveryLocation | undefined;
+  getCourierEffectiveCoords: (order: Order) => Coordinates;
+  isCourierBusy: (courierId: string) => boolean;
+  toggleDeliverySimulation: (orderId: string) => void;
+  setDeliverySpeed: (orderId: string, speed: 1 | 2) => void;
+  restartDeliverySimulation: (orderId: string) => void;
 }
 
 const AdminContext = createContext<AdminContextValue | null>(null);
@@ -77,6 +110,22 @@ function loadStoredAdmin(): UserProfile | null {
   }
 }
 
+/** Estimasi progress (0..0.95) berdasarkan titik koordinat terakhir di rute OSRM */
+function estimateProgressOnRoute(routeCoords: Coordinates[], point: Coordinates): number {
+  if (routeCoords.length < 2) return 0;
+  let bestIdx = 0;
+  let bestDist = Infinity;
+  for (let i = 0; i < routeCoords.length; i++) {
+    const d = calculateHaversineKm(routeCoords[i], point);
+    if (d < bestDist) {
+      bestDist = d;
+      bestIdx = i;
+    }
+  }
+  const raw = bestIdx / (routeCoords.length - 1);
+  return Math.min(0.92, Math.max(0, Number(raw.toFixed(3))));
+}
+
 export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [adminUser, setAdminUser] = useState<UserProfile | null>(() => loadStoredAdmin());
   const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
@@ -84,14 +133,34 @@ export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [couriers, setCouriers] = useState<Courier[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [deliveryLocations, setDeliveryLocations] = useState<DeliveryLocation[]>([]);
+  const [simulations, setSimulations] = useState<Record<string, ActiveDeliverySim>>({});
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [realtimeStatus, setRealtimeStatus] = useState<'connected' | 'connecting' | 'offline'>(
     'connecting'
   );
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
   const toastCounterRef = useRef(1);
   const refreshTimerRef = useRef<number | null>(null);
+  const initializingSimRef = useRef<Set<string>>(new Set());
+  const lastBucketRef = useRef<Record<string, number>>({});
+  const finishingOrderRef = useRef<Set<string>>(new Set());
+  const ordersRef = useRef<Order[]>([]);
+  const restaurantsRef = useRef<Restaurant[]>([]);
+  const deliveryLocationsRef = useRef<DeliveryLocation[]>([]);
+
+  useEffect(() => {
+    ordersRef.current = orders;
+  }, [orders]);
+
+  useEffect(() => {
+    restaurantsRef.current = restaurants;
+  }, [restaurants]);
+
+  useEffect(() => {
+    deliveryLocationsRef.current = deliveryLocations;
+  }, [deliveryLocations]);
 
   const dismissToast = useCallback((id: number) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -113,9 +182,25 @@ export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const snapshot = await apiFetchAdminSnapshot();
       setRestaurants(snapshot.restaurants);
       setFoods(snapshot.foods);
-      setCouriers(snapshot.couriers);
       setOrders(snapshot.orders);
       setDeliveryLocations(snapshot.deliveryLocations);
+
+      // Pastikan kurir yang tidak sedang mengantar order aktif tidak nyangkut status Sibuk
+      const busyCourierIds = new Set(
+        snapshot.orders
+          .filter((o) => o.status === 'Dalam Pengantaran' && o.courier_id)
+          .map((o) => o.courier_id as string)
+      );
+
+      const reconciledCouriers = snapshot.couriers.map((c) => {
+        const shouldBeAvailable = !busyCourierIds.has(c.courier_id);
+        if (c.is_available !== shouldBeAvailable) {
+          void apiSetCourierAvailability(c.courier_id, shouldBeAvailable);
+        }
+        return { ...c, is_available: shouldBeAvailable };
+      });
+
+      setCouriers(reconciledCouriers);
       setError(null);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal memuat data Supabase.';
@@ -125,7 +210,6 @@ export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, []);
 
-  // Muat snapshot awal (termasuk saat di halaman login untuk live counter)
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
@@ -153,6 +237,197 @@ export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       unsubscribe();
     };
   }, [refreshAll]);
+
+  // Inisialisasi otomatis mesin simulasi OSRM untuk setiap pesanan 'Dalam Pengantaran'
+  useEffect(() => {
+    const activeOrders = orders.filter((o) => o.status === 'Dalam Pengantaran');
+    const activeIds = new Set(activeOrders.map((o) => o.order_id));
+
+    // Bersihkan simulasi untuk order yang sudah selesai / dibatalkan
+    setSimulations((prev) => {
+      let changed = false;
+      const next: Record<string, ActiveDeliverySim> = {};
+      for (const [id, sim] of Object.entries(prev)) {
+        if (activeIds.has(id)) {
+          next[id] = sim;
+        } else {
+          changed = true;
+          delete lastBucketRef.current[id];
+          finishingOrderRef.current.delete(id);
+        }
+      }
+      return changed ? next : prev;
+    });
+
+    for (const order of activeOrders) {
+      if (simulations[order.order_id] || initializingSimRef.current.has(order.order_id)) {
+        continue;
+      }
+      const resto = restaurants.find((r) => r.restaurant_id === order.restaurant_id);
+      if (!resto) continue;
+
+      initializingSimRef.current.add(order.order_id);
+      const from: Coordinates = { latitude: resto.latitude, longitude: resto.longitude };
+      const to: Coordinates = { latitude: order.delivery_lat, longitude: order.delivery_lng };
+
+      void fetchRoadRoute(from, to)
+        .then((routeRes) => {
+          const coordsList =
+            routeRes.coordinates.length >= 2 ? routeRes.coordinates : [from, to];
+          const latestLoc = deliveryLocationsRef.current.find(
+            (d) => d.order_id === order.order_id
+          );
+          const startProgress = latestLoc
+            ? estimateProgressOnRoute(coordsList, {
+                latitude: latestLoc.latitude,
+                longitude: latestLoc.longitude,
+              })
+            : 0;
+          const startCoords = interpolateAlongRoute(coordsList, startProgress);
+
+          lastBucketRef.current[order.order_id] = Math.floor(startProgress * 10);
+
+          setSimulations((prev) => {
+            if (prev[order.order_id]) return prev;
+            return {
+              ...prev,
+              [order.order_id]: {
+                orderId: order.order_id,
+                routeCoords: coordsList,
+                routeSource: routeRes.source,
+                distanceKm: routeRes.distanceKm,
+                durationMin: routeRes.durationMin,
+                progress: startProgress,
+                currentCoords: startCoords,
+                isRunning: true,
+                speed: 1,
+              },
+            };
+          });
+        })
+        .finally(() => {
+          initializingSimRef.current.delete(order.order_id);
+        });
+    }
+  }, [orders, restaurants, simulations]);
+
+  // Mesin penggerak otomatis kurir setiap 400ms (anti-stuck, berjalan konsisten di semua tab)
+  useEffect(() => {
+    const hasRunning = Object.values(simulations).some((s) => s.isRunning && s.progress < 1);
+    if (!hasRunning) return;
+
+    const timer = window.setInterval(() => {
+      setSimulations((prev) => {
+        let anyChanged = false;
+        const next: Record<string, ActiveDeliverySim> = { ...prev };
+
+        for (const [orderId, sim] of Object.entries(prev)) {
+          if (!sim.isRunning || sim.progress >= 1) continue;
+
+          anyChanged = true;
+          const step = 0.02 * sim.speed; // ~20 detik total pada 1x, ~10 detik pada 2x
+          const nextProgress = Math.min(1, Number((sim.progress + step).toFixed(3)));
+          const nextCoords = interpolateAlongRoute(sim.routeCoords, nextProgress);
+
+          next[orderId] = {
+            ...sim,
+            progress: nextProgress,
+            currentCoords: nextCoords,
+            isRunning: nextProgress < 1,
+          };
+
+          // Kirim checkpoint GPS ke Supabase setiap ~10% progress agar HP Customer ikut bergerak real-time
+          const bucket = Math.floor(nextProgress * 10);
+          const prevBucket = lastBucketRef.current[orderId] ?? -1;
+          if (bucket > prevBucket || nextProgress >= 1) {
+            lastBucketRef.current[orderId] = bucket;
+            void apiInsertDeliveryLocation(orderId, nextCoords);
+            const localPoint: DeliveryLocation = {
+              delivery_id: `sim-${orderId}-${Date.now()}`,
+              order_id: orderId,
+              latitude: nextCoords.latitude,
+              longitude: nextCoords.longitude,
+              timestamp: new Date().toISOString(),
+            };
+            setDeliveryLocations((dlPrev) => [localPoint, ...dlPrev]);
+          }
+
+          // Otomatis selesaikan pesanan & bebaskan kurir saat kurir tiba (100%)
+          if (nextProgress >= 1 && !finishingOrderRef.current.has(orderId)) {
+            finishingOrderRef.current.add(orderId);
+            const targetOrder = ordersRef.current.find((o) => o.order_id === orderId);
+            if (targetOrder && targetOrder.status === 'Dalam Pengantaran') {
+              void apiUpdateOrderStatus(orderId, 'Selesai', targetOrder.courier_id).then(() => {
+                setOrders((ordPrev) =>
+                  ordPrev.map((o) =>
+                    o.order_id === orderId ? { ...o, status: 'Selesai' } : o
+                  )
+                );
+                if (targetOrder.courier_id) {
+                  setCouriers((cPrev) =>
+                    cPrev.map((c) =>
+                      c.courier_id === targetOrder.courier_id
+                        ? { ...c, is_available: true }
+                        : c
+                    )
+                  );
+                }
+                showToast(
+                  `Kurir telah tiba! Pesanan ${targetOrder.order_code} otomatis diselesaikan.`
+                );
+              });
+            }
+          }
+        }
+
+        return anyChanged ? next : prev;
+      });
+    }, 400);
+
+    return () => window.clearInterval(timer);
+  }, [simulations, showToast]);
+
+  const toggleDeliverySimulation = useCallback((orderId: string) => {
+    setSimulations((prev) => {
+      const sim = prev[orderId];
+      if (!sim) return prev;
+      return {
+        ...prev,
+        [orderId]: { ...sim, isRunning: !sim.isRunning },
+      };
+    });
+  }, []);
+
+  const setDeliverySpeed = useCallback((orderId: string, speed: 1 | 2) => {
+    setSimulations((prev) => {
+      const sim = prev[orderId];
+      if (!sim) return prev;
+      return {
+        ...prev,
+        [orderId]: { ...sim, speed },
+      };
+    });
+  }, []);
+
+  const restartDeliverySimulation = useCallback((orderId: string) => {
+    lastBucketRef.current[orderId] = 0;
+    finishingOrderRef.current.delete(orderId);
+    setSimulations((prev) => {
+      const sim = prev[orderId];
+      if (!sim) return prev;
+      const startCoords = sim.routeCoords[0] ?? sim.currentCoords;
+      void apiInsertDeliveryLocation(orderId, startCoords);
+      return {
+        ...prev,
+        [orderId]: {
+          ...sim,
+          progress: 0,
+          currentCoords: startCoords,
+          isRunning: true,
+        },
+      };
+    });
+  }, []);
 
   const login = useCallback(
     async (email: string, remember: boolean): Promise<{ ok: boolean; error?: string }> => {
@@ -195,9 +470,7 @@ export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const updateRestaurant = useCallback(
     async (id: string, input: Partial<RestaurantInput>) => {
       const updated = await apiUpdateRestaurant(id, input);
-      setRestaurants((prev) =>
-        prev.map((r) => (r.restaurant_id === id ? updated : r))
-      );
+      setRestaurants((prev) => prev.map((r) => (r.restaurant_id === id ? updated : r)));
       showToast(`Perubahan "${updated.nama}" disinkronkan ke PostGIS & mobile.`);
       return updated;
     },
@@ -275,6 +548,9 @@ export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         : undefined;
 
       await apiAssignCourierToOrder(orderId, courierId, startCoords);
+      lastBucketRef.current[orderId] = 0;
+      finishingOrderRef.current.delete(orderId);
+
       setOrders((prev) =>
         prev.map((o) =>
           o.order_id === orderId
@@ -286,7 +562,7 @@ export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         prev.map((c) => (c.courier_id === courierId ? { ...c, is_available: false } : c))
       );
       showToast(
-        `${courier?.nama ?? 'Kurir'} ditugaskan untuk ${order?.order_code ?? 'pesanan'} • Pengantaran dimulai.`
+        `${courier?.nama ?? 'Kurir'} ditugaskan untuk ${order?.order_code ?? 'pesanan'} • Pengantaran otomatis dimulai!`
       );
     },
     [orders, restaurants, couriers, showToast]
@@ -309,6 +585,27 @@ export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [deliveryLocations]
   );
 
+  const getCourierEffectiveCoords = useCallback(
+    (order: Order): Coordinates => {
+      const sim = simulations[order.order_id];
+      if (sim) return sim.currentCoords;
+      const latest = deliveryLocations.find((loc) => loc.order_id === order.order_id);
+      if (latest) return { latitude: latest.latitude, longitude: latest.longitude };
+      const resto = restaurantsRef.current.find((r) => r.restaurant_id === order.restaurant_id);
+      if (resto) return { latitude: resto.latitude, longitude: resto.longitude };
+      return { latitude: UNLA_COORDS.latitude, longitude: UNLA_COORDS.longitude };
+    },
+    [simulations, deliveryLocations]
+  );
+
+  const isCourierBusy = useCallback(
+    (courierId: string) =>
+      orders.some(
+        (o) => o.courier_id === courierId && o.status === 'Dalam Pengantaran'
+      ),
+    [orders]
+  );
+
   const pendingOrderCount = useMemo(
     () => orders.filter((o) => o.status === 'Menunggu Konfirmasi').length,
     [orders]
@@ -322,6 +619,7 @@ export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       couriers,
       orders,
       deliveryLocations,
+      simulations,
       loading,
       error,
       realtimeStatus,
@@ -342,6 +640,11 @@ export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       assignCourier,
       pushCourierPosition,
       getLatestCourierLocation,
+      getCourierEffectiveCoords,
+      isCourierBusy,
+      toggleDeliverySimulation,
+      setDeliverySpeed,
+      restartDeliverySimulation,
     }),
     [
       adminUser,
@@ -350,6 +653,7 @@ export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       couriers,
       orders,
       deliveryLocations,
+      simulations,
       loading,
       error,
       realtimeStatus,
@@ -370,6 +674,11 @@ export const AdminProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       assignCourier,
       pushCourierPosition,
       getLatestCourierLocation,
+      getCourierEffectiveCoords,
+      isCourierBusy,
+      toggleDeliverySimulation,
+      setDeliverySpeed,
+      restartDeliverySimulation,
     ]
   );
 

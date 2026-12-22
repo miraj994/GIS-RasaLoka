@@ -28,8 +28,11 @@ export const OrdersPage: React.FC = () => {
     orders,
     restaurants,
     couriers,
+    simulations,
     updateOrderStatus,
     assignCourier,
+    isCourierBusy,
+    toggleDeliverySimulation,
     showToast,
   } = useAdmin();
   const navigate = useNavigate();
@@ -68,10 +71,10 @@ export const OrdersPage: React.FC = () => {
   // Default courier selection to first available courier
   useEffect(() => {
     if (!selectedCourierId && couriers.length > 0) {
-      const firstAvail = couriers.find((c) => c.is_available) ?? couriers[0];
+      const firstAvail = couriers.find((c) => !isCourierBusy(c.courier_id)) ?? couriers[0];
       setSelectedCourierId(firstAvail.courier_id);
     }
-  }, [couriers, selectedCourierId]);
+  }, [couriers, selectedCourierId, isCourierBusy]);
 
   const counts = useMemo(() => {
     const map: Record<StatusTab, number> = {
@@ -271,6 +274,9 @@ export const OrdersPage: React.FC = () => {
                               className={`inline-block px-2.5 py-1 rounded-full font-label text-label-sm whitespace-nowrap ${badge.className}`}
                             >
                               {badge.label}
+                              {order.status === 'Dalam Pengantaran' && simulations[order.order_id]
+                                ? ` • ${Math.round(simulations[order.order_id].progress * 100)}%`
+                                : ''}
                             </span>
                           </td>
                           <td
@@ -435,6 +441,7 @@ export const OrdersPage: React.FC = () => {
 
                 {couriers.map((courier) => {
                   const isAssignedHere = selectedOrder.courier_id === courier.courier_id;
+                  const busy = isCourierBusy(courier.courier_id);
                   const isChosen =
                     selectedCourierId === courier.courier_id ||
                     (!canAssignSelectedOrder && isAssignedHere);
@@ -448,7 +455,7 @@ export const OrdersPage: React.FC = () => {
                       className={`text-left rounded-md p-3.5 flex items-center justify-between gap-2 transition-colors duration-state-change ${
                         isChosen
                           ? 'bg-canvas border-2 border-primary'
-                          : courier.is_available
+                          : !busy
                             ? 'bg-surface border border-outline hover:border-secondary'
                             : 'bg-surface-beige/50 border border-outline'
                       } ${!canAssignSelectedOrder ? 'cursor-default' : 'cursor-pointer'}`}
@@ -463,16 +470,12 @@ export const OrdersPage: React.FC = () => {
                         className={`px-2.5 py-1 rounded-full font-label text-label-sm shrink-0 ${
                           isAssignedHere
                             ? 'bg-primary text-on-primary'
-                            : courier.is_available
+                            : !busy
                               ? 'bg-primary-tint text-on-primary-tint'
                               : 'bg-warning-tint text-on-warning-tint'
                         }`}
                       >
-                        {isAssignedHere
-                          ? 'Bertugas'
-                          : courier.is_available
-                            ? 'Tersedia'
-                            : 'Sibuk'}
+                        {isAssignedHere ? 'Bertugas' : !busy ? 'Tersedia' : 'Mengantar'}
                       </span>
                     </button>
                   );
@@ -482,6 +485,38 @@ export const OrdersPage: React.FC = () => {
 
             {/* Bottom CTA */}
             <div className="flex flex-col gap-2">
+              {selectedOrder.status === 'Dalam Pengantaran' && simulations[selectedOrder.order_id] && (
+                <div className="bg-canvas border border-outline rounded-md p-3 flex flex-col gap-1.5 mb-1">
+                  <div className="flex items-center justify-between text-label-sm font-label">
+                    <span className="text-secondary">
+                      {simulations[selectedOrder.order_id].isRunning
+                        ? 'Kurir sedang bergerak otomatis...'
+                        : 'Pengantaran dijeda'}
+                    </span>
+                    <span className="tabular-nums text-on-surface font-semibold">
+                      {Math.round(simulations[selectedOrder.order_id].progress * 100)}%
+                    </span>
+                  </div>
+                  <div className="h-2 rounded-full bg-surface-beige overflow-hidden">
+                    <div
+                      style={{
+                        width: `${Math.round(simulations[selectedOrder.order_id].progress * 100)}%`,
+                      }}
+                      className="h-full rounded-full bg-primary transition-all duration-300"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => toggleDeliverySimulation(selectedOrder.order_id)}
+                    className="mt-1 self-start text-[12px] font-label text-secondary hover:underline"
+                  >
+                    {simulations[selectedOrder.order_id].isRunning
+                      ? '⏸ Jeda Pergerakan Kurir'
+                      : '▶ Lanjutkan Pergerakan Kurir'}
+                  </button>
+                </div>
+              )}
+
               {canAssignSelectedOrder ? (
                 <button
                   type="button"
@@ -497,7 +532,7 @@ export const OrdersPage: React.FC = () => {
                   onClick={() => navigate(`/gis-map?order=${selectedOrder.order_id}`)}
                   className="w-full py-3 px-4 rounded-md bg-secondary text-on-secondary hover:bg-primary font-label text-label-lg transition-colors duration-state-change"
                 >
-                  Pantau Kurir di Peta GIS
+                  Pantau Kurir Live di Peta GIS
                 </button>
               ) : (
                 <button

@@ -1,16 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { AdminLayout } from '../components/AdminLayout';
 import { GisMap, type ActiveCourierPin } from '../components/GisMap';
 import { getInitials, resolveImageUrl, UNLA_COORDS } from '../constants/assets';
 import { useAdmin } from '../context/AdminContext';
-import { fetchRoadRoute } from '../lib/api';
-import {
-  estimateDeliveryMinutes,
-  formatDistance,
-  interpolateAlongRoute,
-  type Coordinates,
-} from '../lib/gis';
+import { estimateDeliveryMinutes, formatDistance } from '../lib/gis';
 import type { Restaurant } from '../types/models';
 
 type MapFilter = 'all' | 'open' | 'couriers' | 'closed';
@@ -20,9 +14,13 @@ export const GisMapPage: React.FC = () => {
     restaurants,
     orders,
     couriers,
+    simulations,
     updateRestaurant,
-    pushCourierPosition,
-    getLatestCourierLocation,
+    updateOrderStatus,
+    getCourierEffectiveCoords,
+    toggleDeliverySimulation,
+    setDeliverySpeed,
+    restartDeliverySimulation,
     showToast,
   } = useAdmin();
   const navigate = useNavigate();
@@ -32,43 +30,18 @@ export const GisMapPage: React.FC = () => {
   const [radiusKm, setRadiusKm] = useState<1 | 3 | 5>(3);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [togglingOpen, setTogglingOpen] = useState(false);
+  const [completingOrderId, setCompletingOrderId] = useState<string | null>(null);
   const [focusTarget, setFocusTarget] = useState<{
     latitude: number;
     longitude: number;
     zoom?: number;
     nonce: number;
   } | null>(null);
-  const [routesByOrder, setRoutesByOrder] = useState<Record<string, Coordinates[]>>({});
-  const [simulatingOrderId, setSimulatingOrderId] = useState<string | null>(null);
-  const simProgressRef = useRef<Record<string, number>>({});
 
   const activeDeliveryOrders = useMemo(
     () => orders.filter((o) => o.status === 'Dalam Pengantaran'),
     [orders]
   );
-
-  // Fetch OSRM road route for active deliveries
-  useEffect(() => {
-    let cancelled = false;
-    const loadRoutes = async () => {
-      for (const order of activeDeliveryOrders) {
-        if (routesByOrder[order.order_id]) continue;
-        const resto = restaurants.find((r) => r.restaurant_id === order.restaurant_id);
-        if (!resto) continue;
-        const res = await fetchRoadRoute(
-          { latitude: resto.latitude, longitude: resto.longitude },
-          { latitude: order.delivery_lat, longitude: order.delivery_lng }
-        );
-        if (!cancelled) {
-          setRoutesByOrder((prev) => ({ ...prev, [order.order_id]: res.coordinates }));
-        }
-      }
-    };
-    void loadRoutes();
-    return () => {
-      cancelled = true;
-    };
-  }, [activeDeliveryOrders, restaurants, routesByOrder]);
 
   // Auto-select first restaurant or handle query param (?order=... or ?restaurant=...)
   const focusOrderParam = searchParams.get('order');
@@ -90,12 +63,15 @@ export const GisMapPage: React.FC = () => {
     if (!focusOrderParam) return;
     const targetOrder = orders.find((o) => o.order_id === focusOrderParam);
     if (!targetOrder) return;
-    const loc = getLatestCourierLocation(targetOrder.order_id);
-    const resto = restaurants.find((r) => r.restaurant_id === targetOrder.restaurant_id);
-    const lat = loc?.latitude ?? resto?.latitude ?? UNLA_COORDS.latitude;
-    const lng = loc?.longitude ?? resto?.longitude ?? UNLA_COORDS.longitude;
-    setFocusTarget({ latitude: lat, longitude: lng, zoom: 16, nonce: Date.now() });
-  }, [focusOrderParam, orders, restaurants, getLatestCourierLocation]);
+    const coords = getCourierEffectiveCoords(targetOrder);
+    setFocusTarget({
+      latitude: coords.latitude,
+      longitude: coords.longitude,
+      zoom: 16,
+      nonce: Date.now(),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusOrderParam]);
 
   const openRestoCount = restaurants.filter((r) => r.is_open).length;
   const closedRestoCount = restaurants.length - openRestoCount;
@@ -116,20 +92,28 @@ export const GisMapPage: React.FC = () => {
     return activeDeliveryOrders.map((o) => {
       const resto = restaurants.find((r) => r.restaurant_id === o.restaurant_id);
       const courier = couriers.find((c) => c.courier_id === o.courier_id);
-      const latestLoc = getLatestCourierLocation(o.order_id);
+      const sim = simulations[o.order_id];
+      const coords = getCourierEffectiveCoords(o);
       return {
         orderId: o.order_id,
         orderCode: o.order_code,
         courierName: courier?.nama ?? 'Kurir Aktif',
         restaurantName: resto?.nama ?? 'Mitra Resto',
-        latitude: latestLoc?.latitude ?? resto?.latitude ?? UNLA_COORDS.latitude,
-        longitude: latestLoc?.longitude ?? resto?.longitude ?? UNLA_COORDS.longitude,
+        latitude: coords.latitude,
+        longitude: coords.longitude,
         destinationLat: o.delivery_lat,
         destinationLng: o.delivery_lng,
-        routeCoords: routesByOrder[o.order_id],
+        routeCoords: sim?.routeCoords,
       };
     });
-  }, [activeDeliveryOrders, restaurants, couriers, getLatestCourierLocation, routesByOrder, filterMode]);
+  }, [
+    activeDeliveryOrders,
+    restaurants,
+    couriers,
+    simulations,
+    getCourierEffectiveCoords,
+    filterMode,
+  ]);
 
   const handleToggleOpen = async (resto: Restaurant) => {
     setTogglingOpen(true);
@@ -142,39 +126,14 @@ export const GisMapPage: React.FC = () => {
     }
   };
 
-  const handleStepCourier = async (orderId: string) => {
-    const order = activeDeliveryOrders.find((o) => o.order_id === orderId);
-    if (!order) return;
-    const resto = restaurants.find((r) => r.restaurant_id === order.restaurant_id);
-    const route =
-      routesByOrder[orderId] ??
-      [
-        {
-          latitude: resto?.latitude ?? UNLA_COORDS.latitude,
-          longitude: resto?.longitude ?? UNLA_COORDS.longitude,
-        },
-        { latitude: order.delivery_lat, longitude: order.delivery_lng },
-      ];
-
-    const currentProgress = simProgressRef.current[orderId] ?? 0.2;
-    const nextProgress = currentProgress >= 0.95 ? 0.15 : Math.min(1, currentProgress + 0.2);
-    simProgressRef.current[orderId] = nextProgress;
-
-    const nextCoord = interpolateAlongRoute(route, nextProgress);
-    setSimulatingOrderId(orderId);
+  const handleCompleteNow = async (orderId: string) => {
+    setCompletingOrderId(orderId);
     try {
-      await pushCourierPosition(orderId, nextCoord);
-      setFocusTarget({
-        latitude: nextCoord.latitude,
-        longitude: nextCoord.longitude,
-        zoom: 15,
-        nonce: Date.now(),
-      });
-      showToast(
-        `Titik kurir ${order.order_code} diperbarui (${Math.round(nextProgress * 100)}%) & tersinkron ke HP.`
-      );
+      await updateOrderStatus(orderId, 'Selesai');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal menyelesaikan pesanan.', 'error');
     } finally {
-      setSimulatingOrderId(null);
+      setCompletingOrderId(null);
     }
   };
 
@@ -309,6 +268,165 @@ export const GisMapPage: React.FC = () => {
 
         {/* Right 32% (4 cols): Inspector Panel & Active Courier */}
         <aside aria-label="Inspektor lokasi terpilih" className="lg:col-span-4 flex flex-col gap-gutter-md">
+          {/* Active Courier Card (placed on top when deliveries are active so live tracking is immediately visible) */}
+          <article className="bg-surface border border-outline rounded-lg p-gutter-lg flex flex-col gap-gutter-md">
+            <header className="flex items-center justify-between">
+              <div>
+                <h2 className="font-title text-title-md text-on-surface">Armada Kurir Aktif</h2>
+                <p className="font-label text-[11px] text-surface-muted">
+                  Gerak otomatis di rute OSRM • Sinkron ke HP
+                </p>
+              </div>
+              <span className="px-2.5 py-0.5 rounded-full bg-accent-tint text-on-accent-tint font-label text-label-sm tabular-nums">
+                {activeDeliveryOrders.length} Mengantar
+              </span>
+            </header>
+
+            {activeDeliveryOrders.length === 0 ? (
+              <div className="bg-canvas border border-outline rounded-md p-gutter-md text-body-sm text-surface-muted">
+                Belum ada pengantaran aktif saat ini. Terima pesanan &amp; tugaskan kurir di{' '}
+                <button
+                  type="button"
+                  onClick={() => navigate('/orders')}
+                  className="text-secondary font-medium hover:underline"
+                >
+                  Pesanan &amp; Kurir
+                </button>{' '}
+                untuk melihat pergerakan live kurir.
+              </div>
+            ) : (
+              <div className="flex flex-col gap-3">
+                {activeDeliveryOrders.map((order) => {
+                  const resto = restaurants.find((r) => r.restaurant_id === order.restaurant_id);
+                  const courier = couriers.find((c) => c.courier_id === order.courier_id);
+                  const sim = simulations[order.order_id];
+                  const coords = getCourierEffectiveCoords(order);
+                  const pct = Math.round((sim?.progress ?? 0) * 100);
+                  const totalKm = sim?.distanceKm ?? order.jarak_km;
+                  const remKm = Math.max(0, Number((totalKm * (1 - (sim?.progress ?? 0))).toFixed(2)));
+                  const totalEta = sim?.durationMin ?? estimateDeliveryMinutes(order.jarak_km);
+                  const remEta = Math.max(1, Math.ceil(totalEta * (1 - (sim?.progress ?? 0))));
+
+                  return (
+                    <div
+                      key={order.order_id}
+                      className="bg-canvas border border-outline rounded-md p-gutter-md flex flex-col gap-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-mono-sm text-on-surface tabular-nums font-semibold">
+                          {order.order_code}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-primary-tint text-on-primary-tint font-label text-label-sm tabular-nums">
+                          {formatDistance(remKm)} • ~{remEta} mnt
+                        </span>
+                      </div>
+
+                      <p className="font-label text-label-md text-on-surface text-balance">
+                        {resto?.nama ?? 'Restoran'} → {order.alamat_pengiriman}
+                      </p>
+
+                      {/* Live OSRM Progress Bar */}
+                      <div className="flex flex-col gap-1">
+                        <div className="flex items-center justify-between text-[11px] font-label">
+                          <span className="text-secondary">
+                            {sim?.isRunning ? 'Melaju otomatis (OSRM)' : 'Dijeda'}
+                          </span>
+                          <span className="text-on-surface font-semibold tabular-nums">{pct}%</span>
+                        </div>
+                        <div className="h-2 rounded-full bg-surface-beige overflow-hidden">
+                          <div
+                            style={{ width: `${pct}%` }}
+                            className="h-full rounded-full bg-primary transition-all duration-300"
+                          />
+                        </div>
+                        <p className="font-mono text-[10px] text-surface-muted tabular-nums">
+                          GPS Live: {coords.latitude.toFixed(5)}, {coords.longitude.toFixed(5)}
+                        </p>
+                      </div>
+
+                      {/* Courier Info + Controls */}
+                      <div className="flex items-center justify-between pt-2 border-t border-outline gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="w-7 h-7 rounded-full bg-primary text-on-primary font-label text-label-sm inline-flex items-center justify-center shrink-0">
+                            {getInitials(courier?.nama ?? 'KR')}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="font-label text-label-sm text-on-surface truncate">
+                              {courier?.nama ?? 'Kurir Terjadwal'}
+                            </p>
+                            <p className="font-label text-[11px] text-surface-muted truncate">
+                              {courier
+                                ? `${courier.kendaraan} • ${courier.plat_nomor}`
+                                : 'Dalam perjalanan'}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFocusTarget({
+                              latitude: coords.latitude,
+                              longitude: coords.longitude,
+                              zoom: 16,
+                              nonce: Date.now(),
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-surface border border-outline text-on-surface hover:bg-surface-beige font-label text-label-sm transition-colors duration-state-change shrink-0"
+                        >
+                          <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                            my_location
+                          </span>
+                          <span>Fokus</span>
+                        </button>
+                      </div>
+
+                      {/* Playback Controls Row */}
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => toggleDeliverySimulation(order.order_id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-primary text-on-primary hover:bg-secondary font-label text-[12px] transition-colors"
+                        >
+                          <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                            {sim?.isRunning ? 'pause' : 'play_arrow'}
+                          </span>
+                          <span>{sim?.isRunning ? 'Jeda' : 'Lanjut'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDeliverySpeed(order.order_id, sim?.speed === 2 ? 1 : 2)
+                          }
+                          className="px-2.5 py-1.5 rounded-md bg-surface border border-outline hover:bg-surface-beige font-label text-[12px] text-on-surface tabular-nums"
+                        >
+                          {sim?.speed ?? 1}x
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => restartDeliverySimulation(order.order_id)}
+                          title="Ulangi perjalanan dari restoran"
+                          className="p-1.5 rounded-md bg-surface border border-outline hover:bg-surface-beige text-on-surface"
+                        >
+                          <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                            replay
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={completingOrderId === order.order_id}
+                          onClick={() => void handleCompleteNow(order.order_id)}
+                          className="ml-auto px-2.5 py-1.5 rounded-md bg-primary-tint text-on-primary-tint hover:bg-secondary hover:text-on-secondary disabled:opacity-50 font-label text-[12px] transition-colors"
+                        >
+                          Tiba / Selesai
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </article>
+
           {/* Selected Restaurant Inspector Card */}
           {selectedRestaurant ? (
             <article className="bg-surface border border-outline rounded-lg overflow-hidden flex flex-col">
@@ -318,7 +436,7 @@ export const GisMapPage: React.FC = () => {
                   selectedRestaurant.image_key
                 )}
                 alt={selectedRestaurant.nama}
-                className="w-full h-44 object-cover bg-surface-beige"
+                className="w-full h-40 object-cover bg-surface-beige"
               />
               <div className="p-gutter-lg flex flex-col gap-gutter-md">
                 <header>
@@ -406,108 +524,6 @@ export const GisMapPage: React.FC = () => {
               Klik pin restoran pada peta untuk melihat inspektor detail PostGIS.
             </div>
           )}
-
-          {/* Active Courier Card */}
-          <article className="bg-surface border border-outline rounded-lg p-gutter-lg flex flex-col gap-gutter-md">
-            <header className="flex items-center justify-between">
-              <h2 className="font-title text-title-md text-on-surface">Armada Kurir Aktif</h2>
-              <span className="px-2.5 py-0.5 rounded-full bg-accent-tint text-on-accent-tint font-label text-label-sm tabular-nums">
-                {activeDeliveryOrders.length} Mengantar
-              </span>
-            </header>
-
-            {activeDeliveryOrders.length === 0 ? (
-              <div className="bg-canvas border border-outline rounded-md p-gutter-md text-body-sm text-surface-muted">
-                Belum ada pengantaran aktif saat ini. Tugaskan kurir di halaman{' '}
-                <button
-                  type="button"
-                  onClick={() => navigate('/orders')}
-                  className="text-secondary font-medium hover:underline"
-                >
-                  Pesanan &amp; Kurir
-                </button>
-                .
-              </div>
-            ) : (
-              <div className="flex flex-col gap-3">
-                {activeDeliveryOrders.map((order) => {
-                  const resto = restaurants.find((r) => r.restaurant_id === order.restaurant_id);
-                  const courier = couriers.find((c) => c.courier_id === order.courier_id);
-                  const latestLoc = getLatestCourierLocation(order.order_id);
-                  const pinLat = latestLoc?.latitude ?? resto?.latitude ?? UNLA_COORDS.latitude;
-                  const pinLng = latestLoc?.longitude ?? resto?.longitude ?? UNLA_COORDS.longitude;
-
-                  return (
-                    <div
-                      key={order.order_id}
-                      className="bg-canvas border border-outline rounded-md p-gutter-md flex flex-col gap-2"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-mono-sm text-on-surface tabular-nums">
-                          {order.order_code}
-                        </span>
-                        <span className="px-2 py-0.5 rounded-full bg-primary-tint text-on-primary-tint font-label text-label-sm tabular-nums">
-                          {formatDistance(order.jarak_km)} • ~
-                          {estimateDeliveryMinutes(order.jarak_km)} mnt
-                        </span>
-                      </div>
-                      <p className="font-label text-label-md text-on-surface text-balance">
-                        {resto?.nama ?? 'Restoran'} → {order.alamat_pengiriman}
-                      </p>
-                      <div className="flex items-center justify-between pt-2 border-t border-outline mt-1 gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="w-7 h-7 rounded-full bg-primary text-on-primary font-label text-label-sm inline-flex items-center justify-center shrink-0">
-                            {getInitials(courier?.nama ?? 'KR')}
-                          </span>
-                          <div className="min-w-0">
-                            <p className="font-label text-label-sm text-on-surface truncate">
-                              {courier?.nama ?? 'Kurir Terjadwal'}
-                            </p>
-                            <p className="font-label text-[11px] text-surface-muted truncate">
-                              {courier
-                                ? `${courier.kendaraan} • ${courier.plat_nomor}`
-                                : 'Dalam perjalanan'}
-                            </p>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            disabled={simulatingOrderId === order.order_id}
-                            onClick={() => void handleStepCourier(order.order_id)}
-                            title="Majukan koordinat kurir di sepanjang rute OSRM (Realtime ke HP)"
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-primary-tint text-on-primary-tint hover:bg-secondary hover:text-on-secondary disabled:opacity-50 font-label text-label-sm transition-colors duration-state-change"
-                          >
-                            <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
-                              near_me
-                            </span>
-                            <span>Majukan</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setFocusTarget({
-                                latitude: pinLat,
-                                longitude: pinLng,
-                                zoom: 16,
-                                nonce: Date.now(),
-                              })
-                            }
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-surface border border-outline text-on-surface hover:bg-surface-beige font-label text-label-sm transition-colors duration-state-change"
-                          >
-                            <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
-                              my_location
-                            </span>
-                            <span>Fokus</span>
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </article>
         </aside>
       </div>
     </AdminLayout>

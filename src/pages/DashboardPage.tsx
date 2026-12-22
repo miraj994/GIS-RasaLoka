@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AdminLayout } from '../components/AdminLayout';
 import { GisMap, type ActiveCourierPin } from '../components/GisMap';
-import { getInitials, UNLA_COORDS } from '../constants/assets';
+import { getInitials } from '../constants/assets';
 import { useAdmin } from '../context/AdminContext';
 import {
   formatCompactRupiah,
@@ -21,8 +21,10 @@ export const DashboardPage: React.FC = () => {
     foods,
     couriers,
     orders,
+    simulations,
     updateOrderStatus,
-    getLatestCourierLocation,
+    getCourierEffectiveCoords,
+    isCourierBusy,
     showToast,
   } = useAdmin();
 
@@ -146,19 +148,21 @@ export const DashboardPage: React.FC = () => {
       .map((o) => {
         const resto = restaurants.find((r) => r.restaurant_id === o.restaurant_id);
         const courier = couriers.find((c) => c.courier_id === o.courier_id);
-        const latest = getLatestCourierLocation(o.order_id);
+        const coords = getCourierEffectiveCoords(o);
+        const sim = simulations[o.order_id];
         return {
           orderId: o.order_id,
           orderCode: o.order_code,
           courierName: courier?.nama ?? 'Kurir',
           restaurantName: resto?.nama ?? 'Restoran',
-          latitude: latest?.latitude ?? resto?.latitude ?? UNLA_COORDS.latitude,
-          longitude: latest?.longitude ?? resto?.longitude ?? UNLA_COORDS.longitude,
+          latitude: coords.latitude,
+          longitude: coords.longitude,
           destinationLat: o.delivery_lat,
           destinationLng: o.delivery_lng,
+          routeCoords: sim?.routeCoords,
         };
       });
-  }, [orders, restaurants, couriers, getLatestCourierLocation]);
+  }, [orders, restaurants, couriers, simulations, getCourierEffectiveCoords]);
 
   const pendingOrders = useMemo(
     () => orders.filter((o) => o.status === 'Menunggu Konfirmasi'),
@@ -426,7 +430,9 @@ export const DashboardPage: React.FC = () => {
               const activeOrder = orders.find(
                 (o) => o.courier_id === courier.courier_id && o.status === 'Dalam Pengantaran'
               );
-              const isDelivering = Boolean(activeOrder) || !courier.is_available;
+              const isDelivering = isCourierBusy(courier.courier_id);
+              const sim = activeOrder ? simulations[activeOrder.order_id] : undefined;
+              const pct = sim ? Math.round(sim.progress * 100) : null;
 
               return (
                 <div
@@ -449,7 +455,7 @@ export const DashboardPage: React.FC = () => {
                       </p>
                       <p className="font-label text-label-sm text-surface-muted truncate tabular-nums">
                         {activeOrder
-                          ? `${activeOrder.order_code} • ${formatDistance(activeOrder.jarak_km)}`
+                          ? `${activeOrder.order_code} • ${formatDistance(activeOrder.jarak_km)}${pct !== null ? ` (${pct}%)` : ''}`
                           : `${courier.kendaraan} • ${courier.plat_nomor}`}
                       </p>
                     </div>
@@ -461,7 +467,7 @@ export const DashboardPage: React.FC = () => {
                         : 'bg-primary-tint text-on-primary-tint'
                     }`}
                   >
-                    {activeOrder ? 'Mengantar' : courier.is_available ? 'Tersedia' : 'Sibuk'}
+                    {isDelivering ? 'Mengantar' : 'Tersedia'}
                   </span>
                 </div>
               );

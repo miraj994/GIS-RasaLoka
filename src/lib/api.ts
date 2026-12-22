@@ -458,6 +458,17 @@ export async function apiInsertDeliveryLocation(
   });
 }
 
+export async function apiSetCourierAvailability(
+  courierId: string,
+  isAvailable: boolean
+): Promise<void> {
+  if (!supabase) return;
+  await supabase
+    .from('couriers')
+    .update({ is_available: isAvailable })
+    .eq('courier_id', courierId);
+}
+
 // ============================================================================
 // 6. REALTIME CHANNEL (SINKRONISASI DUA ARAH WEB ADMIN <-> MOBILE APK)
 // ============================================================================

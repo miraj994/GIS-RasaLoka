@@ -165,7 +165,10 @@ export const DashboardPage: React.FC = () => {
   }, [orders, restaurants, couriers, simulations, getCourierEffectiveCoords]);
 
   const pendingOrders = useMemo(
-    () => orders.filter((o) => o.status === 'Menunggu Konfirmasi'),
+    () =>
+      orders.filter(
+        (o) => o.status === 'Menunggu Konfirmasi' || o.status === 'Sedang Disiapkan'
+      ),
     [orders]
   );
 
@@ -485,7 +488,7 @@ export const DashboardPage: React.FC = () => {
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-accent-tint text-on-accent-tint font-label text-label-sm tabular-nums">
               <span className="w-2 h-2 rounded-full bg-accent" aria-hidden="true" />
-              <span>{pendingOrders.length} Menunggu Konfirmasi</span>
+              <span>{pendingOrders.length} Perlu Diproses</span>
             </span>
             <Link
               to="/orders"
@@ -584,29 +587,44 @@ export const DashboardPage: React.FC = () => {
                           </p>
                         </td>
                         <td className="px-gutter-md py-3.5">
-                          <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-warning-tint text-on-warning-tint font-label text-label-sm">
-                            Menunggu
+                          <span
+                            className={`inline-flex items-center px-2.5 py-1 rounded-full font-label text-label-sm ${
+                              order.status === 'Sedang Disiapkan'
+                                ? 'bg-primary-tint text-on-primary-tint'
+                                : 'bg-warning-tint text-on-warning-tint'
+                            }`}
+                          >
+                            {order.status === 'Sedang Disiapkan' ? 'Disiapkan' : 'Menunggu'}
                           </span>
                         </td>
                         <td className="px-gutter-md py-3.5 text-right">
-                          <div className="inline-flex items-center gap-2">
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => void handleQuickAction(order.order_id, 'Sedang Disiapkan')}
-                              className="px-3 py-1.5 rounded-md bg-primary text-on-primary hover:bg-secondary disabled:opacity-50 font-label text-label-md transition-colors duration-state-change"
+                          {order.status === 'Sedang Disiapkan' ? (
+                            <Link
+                              to={`/orders?order=${order.order_id}`}
+                              className="inline-flex items-center px-3 py-1.5 rounded-md bg-primary text-on-primary hover:bg-secondary font-label text-label-md transition-colors duration-state-change"
                             >
-                              Terima
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => void handleQuickAction(order.order_id, 'Dibatalkan')}
-                              className="px-3 py-1.5 rounded-md bg-surface border border-error text-error hover:bg-error-tint disabled:opacity-50 font-label text-label-md transition-colors duration-state-change"
-                            >
-                              Tolak
-                            </button>
-                          </div>
+                              Tugaskan Kurir
+                            </Link>
+                          ) : (
+                            <div className="inline-flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleQuickAction(order.order_id, 'Sedang Disiapkan')}
+                                className="px-3 py-1.5 rounded-md bg-primary text-on-primary hover:bg-secondary disabled:opacity-50 font-label text-label-md transition-colors duration-state-change"
+                              >
+                                Terima
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleQuickAction(order.order_id, 'Dibatalkan')}
+                                className="px-3 py-1.5 rounded-md bg-surface border border-error text-error hover:bg-error-tint disabled:opacity-50 font-label text-label-md transition-colors duration-state-change"
+                              >
+                                Tolak
+                              </button>
+                            </div>
+                          )}
                         </td>
                       </tr>
                     );

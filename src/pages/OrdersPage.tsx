@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { AdminLayout } from '../components/AdminLayout';
 import { InvoiceModal } from '../components/InvoiceModal';
 import { useAdmin } from '../context/AdminContext';
@@ -36,14 +36,39 @@ export const OrdersPage: React.FC = () => {
     showToast,
   } = useAdmin();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [activeTab, setActiveTab] = useState<StatusTab>('Semua');
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [selectedCourierId, setSelectedCourierId] = useState<string | null>(null);
-  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [invoiceOrder, setInvoiceOrder] = useState<Order | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [assigning, setAssigning] = useState(false);
+
+  const openOrderDrawer = (orderId: string) => {
+    setSelectedOrderId(orderId);
+    const firstAvail = couriers.find((c) => !isCourierBusy(c.courier_id)) ?? couriers[0];
+    if (firstAvail) {
+      setSelectedCourierId((prev) => {
+        if (prev && !isCourierBusy(prev)) return prev;
+        return firstAvail.courier_id;
+      });
+    }
+    setDrawerOpen(true);
+  };
+
+  // Support deep link /orders?order=<order_id>
+  const orderParam = searchParams.get('order');
+  useEffect(() => {
+    if (!orderParam || orders.length === 0) return;
+    const found = orders.find((o) => o.order_id === orderParam);
+    if (found) {
+      openOrderDrawer(found.order_id);
+      setSearchParams({}, { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orderParam, orders]);
 
   const restoMap = useMemo(
     () => new Map(restaurants.map((r) => [r.restaurant_id, r])),
@@ -101,8 +126,7 @@ export const OrdersPage: React.FC = () => {
     try {
       await updateOrderStatus(orderId, status);
       if (status === 'Sedang Disiapkan') {
-        setSelectedOrderId(orderId);
-        setDrawerOpen(true);
+        openOrderDrawer(orderId);
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal mengubah status.', 'error');
@@ -229,10 +253,7 @@ export const OrdersPage: React.FC = () => {
                       return (
                         <tr
                           key={order.order_id}
-                          onClick={() => {
-                            setSelectedOrderId(order.order_id);
-                            setDrawerOpen(true);
-                          }}
+                          onClick={() => openOrderDrawer(order.order_id)}
                           className={`cursor-pointer transition-colors duration-state-change ${
                             isSelected ? 'bg-primary-tint/30' : 'hover:bg-canvas'
                           }`}
@@ -312,11 +333,8 @@ export const OrdersPage: React.FC = () => {
                               {order.status === 'Sedang Disiapkan' && (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setSelectedOrderId(order.order_id);
-                                    setDrawerOpen(true);
-                                  }}
-                                  className="px-3 py-1.5 rounded-md bg-primary text-on-primary hover:bg-secondary font-label text-label-sm transition-colors whitespace-nowrap"
+                                  onClick={() => openOrderDrawer(order.order_id)}
+                                  className="px-3 py-1.5 rounded-md bg-primary text-on-primary hover:bg-secondary font-label text-label-sm transition-colors whitespace-nowrap shadow-sm"
                                 >
                                   Tugaskan Kurir
                                 </button>
@@ -367,27 +385,38 @@ export const OrdersPage: React.FC = () => {
           </div>
         </main>
 
-        {/* Right-side Overlay Drawer (400px wide): Tugaskan Kurir */}
+        {/* Responsive Slide-Over Overlay Drawer (always visible in viewport on all screen sizes) */}
         {drawerOpen && selectedOrder && (
-          <aside
-            aria-label="Drawer penugasan kurir"
-            className="w-full xl:w-[400px] shrink-0 bg-surface border-t xl:border-t-0 xl:border-l border-outline p-gutter-lg flex flex-col justify-between gap-gutter-lg"
+          <div
+            className="fixed inset-0 z-40 flex justify-end bg-on-canvas/40 backdrop-blur-[1px]"
+            onClick={() => !assigning && setDrawerOpen(false)}
           >
-            <div className="flex flex-col gap-gutter-md">
-              <header className="flex items-center justify-between pb-gutter-sm border-b border-outline">
+            <aside
+              aria-label="Drawer penugasan kurir"
+              role="dialog"
+              aria-modal="true"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-[420px] h-full bg-surface border-l border-outline shadow-2xl flex flex-col"
+            >
+              {/* Fixed Drawer Header */}
+              <header className="px-gutter-lg py-gutter-md border-b border-outline bg-canvas flex items-center justify-between shrink-0">
                 <div>
                   <h2 className="font-headline text-headline-sm text-on-surface tabular-nums">
-                    Tugaskan Kurir • {selectedOrder.order_code}
+                    {canAssignSelectedOrder
+                      ? `Tugaskan Kurir • ${selectedOrder.order_code}`
+                      : `Detail Pesanan • ${selectedOrder.order_code}`}
                   </h2>
                   <p className="font-label text-label-sm text-surface-muted">
-                    Pilih armada terdekat dari restoran
+                    {canAssignSelectedOrder
+                      ? 'Pilih armada terdekat dari restoran'
+                      : `Status: ${selectedOrder.status}`}
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setDrawerOpen(false)}
                   aria-label="Tutup drawer"
-                  className="w-8 h-8 rounded-md border border-outline hover:bg-surface-beige inline-flex items-center justify-center text-on-surface"
+                  className="w-8 h-8 rounded-md border border-outline bg-surface hover:bg-surface-beige inline-flex items-center justify-center text-on-surface"
                 >
                   <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                     close
@@ -395,156 +424,166 @@ export const OrdersPage: React.FC = () => {
                 </button>
               </header>
 
-              {/* Route Summary Card in #EFE8DC */}
-              <div className="bg-surface-beige border border-outline rounded-md p-gutter-md flex flex-col gap-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-label text-label-sm text-surface-muted">
-                    Rute Pengantaran
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full bg-primary-tint text-on-primary-tint font-label text-label-sm tabular-nums">
-                    {formatDistance(selectedOrder.jarak_km)}
-                  </span>
-                </div>
-                <p className="font-label text-label-md text-on-surface-beige">
-                  {selectedOrderResto?.nama ?? 'Restoran'} → {selectedOrder.alamat_pengiriman}
-                </p>
-                <div className="pt-2 border-t border-outline flex flex-col gap-1">
-                  {(selectedOrder.items ?? []).map((item) => (
-                    <div
-                      key={item.detail_id}
-                      className="flex items-center justify-between text-body-sm text-on-surface-beige gap-2"
-                    >
-                      <span className="truncate">
-                        {item.jumlah}x {item.nama_makanan}
-                      </span>
-                      <span className="tabular-nums shrink-0">
-                        {formatRupiah(item.harga * item.jumlah)}
+              {/* Scrollable Drawer Body */}
+              <div className="flex-1 overflow-y-auto p-gutter-lg flex flex-col gap-gutter-md">
+                {/* Route Summary Card in #EFE8DC */}
+                <div className="bg-surface-beige border border-outline rounded-md p-gutter-md flex flex-col gap-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-label text-label-sm text-surface-muted">
+                      Rute Pengantaran
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-primary-tint text-on-primary-tint font-label text-label-sm tabular-nums">
+                      {formatDistance(selectedOrder.jarak_km)}
+                    </span>
+                  </div>
+                  <p className="font-label text-label-md text-on-surface-beige">
+                    {selectedOrderResto?.nama ?? 'Restoran'} → {selectedOrder.alamat_pengiriman}
+                  </p>
+                  <div className="pt-2 border-t border-outline flex flex-col gap-1">
+                    {(selectedOrder.items ?? []).map((item) => (
+                      <div
+                        key={item.detail_id}
+                        className="flex items-center justify-between text-body-sm text-on-surface-beige gap-2"
+                      >
+                        <span className="truncate">
+                          {item.jumlah}x {item.nama_makanan}
+                        </span>
+                        <span className="tabular-nums shrink-0">
+                          {formatRupiah(item.harga * item.jumlah)}
+                        </span>
+                      </div>
+                    ))}
+                    <div className="flex items-center justify-between text-body-sm text-surface-muted">
+                      <span>Ongkir GIS ({formatDistance(selectedOrder.jarak_km)})</span>
+                      <span className="tabular-nums">
+                        {selectedOrder.ongkir === 0 ? 'Gratis' : formatRupiah(selectedOrder.ongkir)}
                       </span>
                     </div>
-                  ))}
-                  <div className="flex items-center justify-between text-body-sm text-surface-muted">
-                    <span>Ongkir GIS ({formatDistance(selectedOrder.jarak_km)})</span>
-                    <span className="tabular-nums">
-                      {selectedOrder.ongkir === 0 ? 'Gratis' : formatRupiah(selectedOrder.ongkir)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between font-label text-label-md text-on-surface pt-1">
-                    <span>Total ({selectedOrder.metode_pembayaran} Lunas)</span>
-                    <span className="tabular-nums">{formatRupiah(selectedOrder.total)}</span>
+                    <div className="flex items-center justify-between font-label text-label-md text-on-surface pt-1">
+                      <span>Total ({selectedOrder.metode_pembayaran} Lunas)</span>
+                      <span className="tabular-nums">{formatRupiah(selectedOrder.total)}</span>
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              {/* Selectable Courier Cards */}
-              <div className="flex flex-col gap-2.5">
-                <p className="font-label text-label-md text-on-surface">Armada Kurir Tersedia</p>
+                {/* Selectable Courier Cards */}
+                <div className="flex flex-col gap-2.5">
+                  <p className="font-label text-label-md text-on-surface">Armada Kurir Tersedia</p>
 
-                {couriers.map((courier) => {
-                  const isAssignedHere = selectedOrder.courier_id === courier.courier_id;
-                  const busy = isCourierBusy(courier.courier_id);
-                  const isChosen =
-                    selectedCourierId === courier.courier_id ||
-                    (!canAssignSelectedOrder && isAssignedHere);
+                  {couriers.map((courier) => {
+                    const isAssignedHere = selectedOrder.courier_id === courier.courier_id;
+                    const busy = isCourierBusy(courier.courier_id);
+                    const isChosen =
+                      selectedCourierId === courier.courier_id ||
+                      (!canAssignSelectedOrder && isAssignedHere);
 
-                  return (
-                    <button
-                      key={courier.courier_id}
-                      type="button"
-                      disabled={!canAssignSelectedOrder}
-                      onClick={() => setSelectedCourierId(courier.courier_id)}
-                      className={`text-left rounded-md p-3.5 flex items-center justify-between gap-2 transition-colors duration-state-change ${
-                        isChosen
-                          ? 'bg-canvas border-2 border-primary'
-                          : !busy
-                            ? 'bg-surface border border-outline hover:border-secondary'
-                            : 'bg-surface-beige/50 border border-outline'
-                      } ${!canAssignSelectedOrder ? 'cursor-default' : 'cursor-pointer'}`}
-                    >
-                      <div>
-                        <p className="font-title text-title-md text-on-surface">{courier.nama}</p>
-                        <p className="font-body text-body-sm text-surface-muted">
-                          {courier.kendaraan} • {courier.plat_nomor}
-                        </p>
-                      </div>
-                      <span
-                        className={`px-2.5 py-1 rounded-full font-label text-label-sm shrink-0 ${
-                          isAssignedHere
-                            ? 'bg-primary text-on-primary'
+                    return (
+                      <button
+                        key={courier.courier_id}
+                        type="button"
+                        disabled={!canAssignSelectedOrder}
+                        onClick={() => setSelectedCourierId(courier.courier_id)}
+                        className={`text-left rounded-md p-3.5 flex items-center justify-between gap-2 transition-colors duration-state-change ${
+                          isChosen
+                            ? 'bg-canvas border-2 border-primary'
                             : !busy
-                              ? 'bg-primary-tint text-on-primary-tint'
-                              : 'bg-warning-tint text-on-warning-tint'
-                        }`}
+                              ? 'bg-surface border border-outline hover:border-secondary'
+                              : 'bg-surface-beige/50 border border-outline'
+                        } ${!canAssignSelectedOrder ? 'cursor-default' : 'cursor-pointer'}`}
                       >
-                        {isAssignedHere ? 'Bertugas' : !busy ? 'Tersedia' : 'Mengantar'}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+                        <div>
+                          <p className="font-title text-title-md text-on-surface">{courier.nama}</p>
+                          <p className="font-body text-body-sm text-surface-muted">
+                            {courier.kendaraan} • {courier.plat_nomor}
+                          </p>
+                        </div>
+                        <span
+                          className={`px-2.5 py-1 rounded-full font-label text-label-sm shrink-0 ${
+                            isAssignedHere
+                              ? 'bg-primary text-on-primary'
+                              : !busy
+                                ? 'bg-primary-tint text-on-primary-tint'
+                                : 'bg-warning-tint text-on-warning-tint'
+                          }`}
+                        >
+                          {isAssignedHere ? 'Bertugas' : !busy ? 'Tersedia' : 'Mengantar'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
 
-            {/* Bottom CTA */}
-            <div className="flex flex-col gap-2">
-              {selectedOrder.status === 'Dalam Pengantaran' && simulations[selectedOrder.order_id] && (
-                <div className="bg-canvas border border-outline rounded-md p-3 flex flex-col gap-1.5 mb-1">
-                  <div className="flex items-center justify-between text-label-sm font-label">
-                    <span className="text-secondary">
+                {/* Live delivery progress inside drawer */}
+                {selectedOrder.status === 'Dalam Pengantaran' && simulations[selectedOrder.order_id] && (
+                  <div className="bg-canvas border border-outline rounded-md p-3 flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between text-label-sm font-label">
+                      <span className="text-secondary">
+                        {simulations[selectedOrder.order_id].isRunning
+                          ? 'Kurir sedang bergerak otomatis...'
+                          : 'Pengantaran dijeda'}
+                      </span>
+                      <span className="tabular-nums text-on-surface font-semibold">
+                        {Math.round(simulations[selectedOrder.order_id].progress * 100)}%
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-surface-beige overflow-hidden">
+                      <div
+                        style={{
+                          width: `${Math.round(simulations[selectedOrder.order_id].progress * 100)}%`,
+                        }}
+                        className="h-full rounded-full bg-primary transition-all duration-300"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => toggleDeliverySimulation(selectedOrder.order_id)}
+                      className="mt-1 self-start text-[12px] font-label text-secondary hover:underline"
+                    >
                       {simulations[selectedOrder.order_id].isRunning
-                        ? 'Kurir sedang bergerak otomatis...'
-                        : 'Pengantaran dijeda'}
-                    </span>
-                    <span className="tabular-nums text-on-surface font-semibold">
-                      {Math.round(simulations[selectedOrder.order_id].progress * 100)}%
-                    </span>
+                        ? '⏸ Jeda Pergerakan Kurir'
+                        : '▶ Lanjutkan Pergerakan Kurir'}
+                    </button>
                   </div>
-                  <div className="h-2 rounded-full bg-surface-beige overflow-hidden">
-                    <div
-                      style={{
-                        width: `${Math.round(simulations[selectedOrder.order_id].progress * 100)}%`,
-                      }}
-                      className="h-full rounded-full bg-primary transition-all duration-300"
-                    />
-                  </div>
+                )}
+              </div>
+
+              {/* Pinned Bottom CTA */}
+              <footer className="p-gutter-lg border-t border-outline bg-surface shrink-0 flex flex-col gap-2">
+                {canAssignSelectedOrder ? (
                   <button
                     type="button"
-                    onClick={() => toggleDeliverySimulation(selectedOrder.order_id)}
-                    className="mt-1 self-start text-[12px] font-label text-secondary hover:underline"
+                    disabled={assigning || !selectedCourierId}
+                    onClick={() => void handleAssignCourier()}
+                    className="w-full py-3 px-4 rounded-md bg-primary text-on-primary hover:bg-secondary disabled:opacity-60 font-label text-label-lg transition-colors duration-state-change"
                   >
-                    {simulations[selectedOrder.order_id].isRunning
-                      ? '⏸ Jeda Pergerakan Kurir'
-                      : '▶ Lanjutkan Pergerakan Kurir'}
+                    {assigning ? 'Menugaskan Kurir...' : 'Pilih Kurir & Mulai Pengantaran'}
                   </button>
-                </div>
-              )}
-
-              {canAssignSelectedOrder ? (
-                <button
-                  type="button"
-                  disabled={assigning || !selectedCourierId}
-                  onClick={() => void handleAssignCourier()}
-                  className="w-full py-3 px-4 rounded-md bg-primary text-on-primary hover:bg-secondary disabled:opacity-60 font-label text-label-lg transition-colors duration-state-change"
-                >
-                  {assigning ? 'Menugaskan Kurir...' : 'Pilih Kurir & Mulai Pengantaran'}
-                </button>
-              ) : selectedOrder.status === 'Dalam Pengantaran' ? (
-                <button
-                  type="button"
-                  onClick={() => navigate(`/gis-map?order=${selectedOrder.order_id}`)}
-                  className="w-full py-3 px-4 rounded-md bg-secondary text-on-secondary hover:bg-primary font-label text-label-lg transition-colors duration-state-change"
-                >
-                  Pantau Kurir Live di Peta GIS
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setInvoiceOrder(selectedOrder)}
-                  className="w-full py-3 px-4 rounded-md border border-outline bg-surface hover:bg-surface-beige text-on-surface font-label text-label-lg transition-colors duration-state-change"
-                >
-                  Buka Preview Invoice
-                </button>
-              )}
-            </div>
-          </aside>
+                ) : selectedOrder.status === 'Dalam Pengantaran' ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrawerOpen(false);
+                      navigate(`/gis-map?order=${selectedOrder.order_id}`);
+                    }}
+                    className="w-full py-3 px-4 rounded-md bg-secondary text-on-secondary hover:bg-primary font-label text-label-lg transition-colors duration-state-change"
+                  >
+                    Pantau Kurir Live di Peta GIS
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrawerOpen(false);
+                      setInvoiceOrder(selectedOrder);
+                    }}
+                    className="w-full py-3 px-4 rounded-md border border-outline bg-surface hover:bg-surface-beige text-on-surface font-label text-label-lg transition-colors duration-state-change"
+                  >
+                    Buka Preview Invoice
+                  </button>
+                )}
+              </footer>
+            </aside>
+          </div>
         )}
       </div>
 

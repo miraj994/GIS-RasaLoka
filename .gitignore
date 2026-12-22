@@ -3,6 +3,7 @@ node_modules/
 dist/
 dist-ssr/
 *.local
+.vercel/
 
 # Environment secrets
 .env
@@ -18,3 +19,6 @@ dist-ssr/
 *.njsproj
 *.sln
 *.sw?
+
+.vercel
+.env*

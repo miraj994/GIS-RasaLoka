@@ -19,12 +19,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { getFoodImageSource } from '@/constants/assets';
 import { Palette, Radius } from '@/constants/theme';
 import { useApp } from '@/context/AppContext';
-import type { UserRole } from '@/types/models';
-
-const ROLE_OPTIONS: { key: UserRole; label: string }[] = [
-  { key: 'customer', label: 'Pelanggan' },
-  { key: 'admin', label: 'Admin / Mitra Resto' },
-];
 
 export default function LoginScreen() {
   const router = useRouter();
@@ -35,35 +29,22 @@ export default function LoginScreen() {
   const [email, setEmail] = useState('mahasiswa@unla.ac.id');
   const [password, setPassword] = useState('kampus2026');
   const [showPassword, setShowPassword] = useState(false);
-  const [selectedRole, setSelectedRole] = useState<UserRole>('customer');
   const [submitting, setSubmitting] = useState(false);
-
-  const handleSelectRole = (role: UserRole) => {
-    setSelectedRole(role);
-    if (mode === 'login') {
-      if (role === 'admin') setEmail('admin@rasaloka.id');
-      else setEmail('mahasiswa@unla.ac.id');
-    }
-  };
 
   const handleSubmit = async () => {
     setSubmitting(true);
     try {
       const result =
         mode === 'login'
-          ? await login(email, password, selectedRole)
-          : await register(nama, email, password, selectedRole);
+          ? await login(email, password)
+          : await register(nama, email, password);
 
       if (!result.ok) {
         Alert.alert('Perhatian', result.error ?? 'Gagal memproses autentikasi.');
         return;
       }
 
-      if (selectedRole === 'admin') {
-        router.replace('/(admin)');
-      } else {
-        router.replace('/(customer)');
-      }
+      router.replace('/(customer)');
     } finally {
       setSubmitting(false);
     }
@@ -192,26 +173,6 @@ export default function LoginScreen() {
                       color={Palette.textSecondary}
                     />
                   </Pressable>
-                </View>
-              </View>
-
-              {/* Role Selector Pills */}
-              <View style={styles.fieldGroup}>
-                <Text style={styles.fieldLabel}>Peran Pengguna (Hak Akses)</Text>
-                <View style={styles.roleRow}>
-                  {ROLE_OPTIONS.map((item) => {
-                    const active = selectedRole === item.key;
-                    return (
-                      <Pressable
-                        key={item.key}
-                        onPress={() => handleSelectRole(item.key)}
-                        style={[styles.rolePill, active && styles.rolePillActive]}>
-                        <Text style={[styles.roleText, active && styles.roleTextActive]}>
-                          {item.label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
                 </View>
               </View>
 
@@ -381,29 +342,6 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 14,
     color: Palette.textPrimary,
-  },
-  roleRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  rolePill: {
-    flex: 1,
-    paddingVertical: 10,
-    paddingHorizontal: 8,
-    borderRadius: Radius.full,
-    backgroundColor: Palette.bgBeige,
-    alignItems: 'center',
-  },
-  rolePillActive: {
-    backgroundColor: Palette.brandPrimary,
-  },
-  roleText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: Palette.textPrimary,
-  },
-  roleTextActive: {
-    color: Palette.white,
   },
   submitBtn: {
     marginTop: 4,

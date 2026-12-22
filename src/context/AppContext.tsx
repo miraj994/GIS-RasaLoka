@@ -21,18 +21,13 @@ import {
 } from '@/data/seed';
 import {
   API_CONFIG,
-  apiAssignCourier,
   apiCreateOrder,
   apiFetchDatasets,
   apiFetchNearestRestaurants,
   apiFindUserByEmail,
   apiInsertDeliveryLocation,
   apiSubscribeRealtime,
-  apiToggleFoodAvailable,
-  apiToggleRestaurantOpen,
   apiUpdateOrderStatus,
-  apiUpsertFood,
-  apiUpsertRestaurant,
   apiUpsertUser,
 } from '@/lib/api';
 import { calculateHaversineKm, type Coordinates } from '@/lib/gis';
@@ -45,7 +40,6 @@ import type {
   OrderStatus,
   Restaurant,
   UserProfile,
-  UserRole,
 } from '@/types/models';
 
 const STORAGE_KEYS = {
@@ -82,15 +76,13 @@ interface AppContextValue {
   cartCount: number;
   cartSubtotal: number;
   cartRestaurant: Restaurant | null;
-  login: (email: string, password: string, role: UserRole) => Promise<{ ok: boolean; error?: string }>;
+  login: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   register: (
     nama: string,
     email: string,
-    password: string,
-    role: UserRole
+    password: string
   ) => Promise<{ ok: boolean; error?: string }>;
   logout: () => Promise<void>;
-  switchRoleDemo: (role: UserRole) => void;
   addToCart: (food: FoodItem, note?: string) => void;
   updateCartQty: (foodId: string, delta: number) => void;
   clearCart: () => void;
@@ -103,12 +95,7 @@ interface AppContextValue {
     metodePembayaran: string;
   }) => Promise<{ ok: boolean; order?: Order; error?: string }>;
   updateOrderStatus: (orderId: string, status: OrderStatus) => Promise<void>;
-  assignCourier: (orderId: string, courierId: string) => Promise<void>;
   recordDeliveryLocation: (orderId: string, coords: Coordinates) => Promise<void>;
-  saveRestaurant: (input: Omit<Restaurant, 'restaurant_id'> & { restaurant_id?: string }) => Promise<void>;
-  toggleRestaurantOpen: (restaurantId: string) => Promise<void>;
-  saveFood: (input: Omit<FoodItem, 'food_id'> & { food_id?: string }) => Promise<void>;
-  toggleFoodAvailable: (foodId: string) => Promise<void>;
   refreshData: () => Promise<void>;
 }
 
@@ -312,7 +299,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       .sort((a, b) => (a.jarak_km ?? 99) - (b.jarak_km ?? 99));
   }, [rawRestaurants, userLocation]);
 
-  const login = useCallback(async (email: string, password: string, role: UserRole) => {
+  const login = useCallback(async (email: string, password: string) => {
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !password.trim()) {
       return { ok: false, error: 'Email dan kata sandi wajib diisi.' };
@@ -321,7 +308,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (API_CONFIG.supabaseConfigured && isOnline) {
       const data = await apiFindUserByEmail(cleanEmail);
       if (data) {
-        const profile: UserProfile = { ...data, role };
+        if (data.role === 'admin') {
+          return {
+            ok: false,
+            error: 'Akun Admin hanya dapat diakses melalui Web Admin.',
+          };
+        }
+        const profile: UserProfile = { ...data, role: 'customer' };
         setUser(profile);
         await AsyncStorage.setItem(STORAGE_KEYS.user, JSON.stringify(profile));
         return { ok: true };
@@ -329,13 +322,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     const existing = SEED_USERS.find((u) => u.email.toLowerCase() === cleanEmail);
+    if (existing?.role === 'admin') {
+      return {
+        ok: false,
+        error: 'Akun Admin hanya dapat diakses melalui Web Admin.',
+      };
+    }
+
     const profile: UserProfile = existing
-      ? { ...existing, role }
+      ? { ...existing, role: 'customer' }
       : {
           user_id: makeLocalId('usr'),
           nama: cleanEmail.split('@')[0].replace(/[._]/g, ' '),
           email: cleanEmail,
-          role,
+          role: 'customer',
         };
 
     setUser(profile);
@@ -344,7 +344,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [isOnline]);
 
   const register = useCallback(
-    async (nama: string, email: string, password: string, role: UserRole) => {
+    async (nama: string, email: string, password: string) => {
       const cleanName = nama.trim();
       const cleanEmail = email.trim().toLowerCase();
       if (!cleanName || !cleanEmail || !password.trim()) {
@@ -355,12 +355,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         user_id: makeLocalId('usr'),
         nama: cleanName,
         email: cleanEmail,
-        role,
+        role: 'customer',
       };
 
       if (API_CONFIG.supabaseConfigured && isOnline) {
         try {
-          const data = await apiUpsertUser(cleanName, cleanEmail, role);
+          const data = await apiUpsertUser(cleanName, cleanEmail, 'customer');
           if (data) newUser.user_id = data.user_id;
         } catch {
           // Gunakan user lokal jika insert gagal
@@ -378,16 +378,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
     await AsyncStorage.removeItem(STORAGE_KEYS.user);
   }, []);
-
-  const switchRoleDemo = useCallback(
-    (role: UserRole) => {
-      if (!user) return;
-      const updated = { ...user, role };
-      setUser(updated);
-      AsyncStorage.setItem(STORAGE_KEYS.user, JSON.stringify(updated));
-    },
-    [user]
-  );
 
   const persistCart = useCallback((next: CartItem[]) => {
     setCart(next);
@@ -529,22 +519,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [orders, isOnline]
   );
 
-  const assignCourier = useCallback(
-    async (orderId: string, courierId: string) => {
-      const next = orders.map((o) =>
-        o.order_id === orderId
-          ? { ...o, courier_id: courierId, status: 'Dalam Pengantaran' as OrderStatus }
-          : o
-      );
-      setOrders(next);
-      await AsyncStorage.setItem(STORAGE_KEYS.orders, JSON.stringify(next));
-      if (API_CONFIG.supabaseConfigured && isOnline) {
-        await apiAssignCourier(orderId, courierId);
-      }
-    },
-    [orders, isOnline]
-  );
-
   const recordDeliveryLocation = useCallback(
     async (orderId: string, coords: Coordinates) => {
       const loc: DeliveryLocation = {
@@ -560,78 +534,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [isOnline]
-  );
-
-  const saveRestaurant = useCallback(
-    async (input: Omit<Restaurant, 'restaurant_id'> & { restaurant_id?: string }) => {
-      const isEdit = Boolean(input.restaurant_id);
-      const id = input.restaurant_id ?? makeLocalId('res');
-      const record: Restaurant = { ...input, restaurant_id: id };
-
-      const next = isEdit
-        ? rawRestaurants.map((r) => (r.restaurant_id === id ? record : r))
-        : [record, ...rawRestaurants];
-      setRawRestaurants(next);
-      await AsyncStorage.setItem(STORAGE_KEYS.restaurants, JSON.stringify(next));
-
-      if (API_CONFIG.supabaseConfigured && isOnline) {
-        await apiUpsertRestaurant(record, isEdit);
-      }
-    },
-    [rawRestaurants, isOnline]
-  );
-
-  const toggleRestaurantOpen = useCallback(
-    async (restaurantId: string) => {
-      const target = rawRestaurants.find((r) => r.restaurant_id === restaurantId);
-      if (!target) return;
-      const nextVal = !target.is_open;
-      const next = rawRestaurants.map((r) =>
-        r.restaurant_id === restaurantId ? { ...r, is_open: nextVal } : r
-      );
-      setRawRestaurants(next);
-      await AsyncStorage.setItem(STORAGE_KEYS.restaurants, JSON.stringify(next));
-      if (API_CONFIG.supabaseConfigured && isOnline) {
-        await apiToggleRestaurantOpen(restaurantId, nextVal);
-      }
-    },
-    [rawRestaurants, isOnline]
-  );
-
-  const saveFood = useCallback(
-    async (input: Omit<FoodItem, 'food_id'> & { food_id?: string }) => {
-      const isEdit = Boolean(input.food_id);
-      const id = input.food_id ?? makeLocalId('food');
-      const record: FoodItem = { ...input, food_id: id };
-
-      const next = isEdit
-        ? foods.map((f) => (f.food_id === id ? record : f))
-        : [record, ...foods];
-      setFoods(next);
-      await AsyncStorage.setItem(STORAGE_KEYS.foods, JSON.stringify(next));
-
-      if (API_CONFIG.supabaseConfigured && isOnline) {
-        await apiUpsertFood(record, isEdit);
-      }
-    },
-    [foods, isOnline]
-  );
-
-  const toggleFoodAvailable = useCallback(
-    async (foodId: string) => {
-      const target = foods.find((f) => f.food_id === foodId);
-      if (!target) return;
-      const nextVal = !target.is_available;
-      const next = foods.map((f) =>
-        f.food_id === foodId ? { ...f, is_available: nextVal } : f
-      );
-      setFoods(next);
-      await AsyncStorage.setItem(STORAGE_KEYS.foods, JSON.stringify(next));
-      if (API_CONFIG.supabaseConfigured && isOnline) {
-        await apiToggleFoodAvailable(foodId, nextVal);
-      }
-    },
-    [foods, isOnline]
   );
 
   return (
@@ -660,18 +562,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         login,
         register,
         logout,
-        switchRoleDemo,
         addToCart,
         updateCartQty,
         clearCart,
         createOrder,
         updateOrderStatus,
-        assignCourier,
         recordDeliveryLocation,
-        saveRestaurant,
-        toggleRestaurantOpen,
-        saveFood,
-        toggleFoodAvailable,
         refreshData,
       }}>
       {children}

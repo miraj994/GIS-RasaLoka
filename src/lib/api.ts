@@ -104,93 +104,8 @@ export async function apiFetchNearestRestaurants(
   }));
 }
 
-export async function apiUpsertRestaurant(
-  record: Restaurant,
-  isEdit: boolean
-): Promise<void> {
-  if (!supabase) return;
-  if (isEdit) {
-    await supabase
-      .from('restaurants')
-      .update({
-        nama: record.nama,
-        alamat: record.alamat,
-        kategori: record.kategori,
-        jam_buka: record.jam_buka,
-        latitude: record.latitude,
-        longitude: record.longitude,
-        is_open: record.is_open,
-      })
-      .eq('restaurant_id', record.restaurant_id);
-  } else {
-    await supabase.from('restaurants').insert({
-      nama: record.nama,
-      alamat: record.alamat,
-      kategori: record.kategori,
-      rating: record.rating,
-      jam_buka: record.jam_buka,
-      latitude: record.latitude,
-      longitude: record.longitude,
-      image_key: record.image_key,
-      is_open: record.is_open,
-    });
-  }
-}
-
-export async function apiToggleRestaurantOpen(
-  restaurantId: string,
-  isOpen: boolean
-): Promise<void> {
-  if (!supabase) return;
-  await supabase
-    .from('restaurants')
-    .update({ is_open: isOpen })
-    .eq('restaurant_id', restaurantId);
-}
-
 // ============================================================================
-// 3. MENU MAKANAN
-// ============================================================================
-
-export async function apiUpsertFood(record: FoodItem, isEdit: boolean): Promise<void> {
-  if (!supabase) return;
-  if (isEdit) {
-    await supabase
-      .from('foods')
-      .update({
-        nama_makanan: record.nama_makanan,
-        harga: record.harga,
-        deskripsi: record.deskripsi,
-        kategori: record.kategori,
-        is_available: record.is_available,
-      })
-      .eq('food_id', record.food_id);
-  } else {
-    await supabase.from('foods').insert({
-      restaurant_id: record.restaurant_id,
-      nama_makanan: record.nama_makanan,
-      harga: record.harga,
-      foto: record.foto,
-      deskripsi: record.deskripsi,
-      kategori: record.kategori,
-      is_available: record.is_available,
-    });
-  }
-}
-
-export async function apiToggleFoodAvailable(
-  foodId: string,
-  isAvailable: boolean
-): Promise<void> {
-  if (!supabase) return;
-  await supabase
-    .from('foods')
-    .update({ is_available: isAvailable })
-    .eq('food_id', foodId);
-}
-
-// ============================================================================
-// 4. DATASET UTAMA, PESANAN & KURIR
+// 3. DATASET UTAMA, PESANAN & KURIR
 // ============================================================================
 
 export async function apiFetchDatasets(): Promise<{
@@ -283,17 +198,6 @@ export async function apiUpdateOrderStatus(
   await supabase.from('orders').update({ status }).eq('order_id', orderId);
 }
 
-export async function apiAssignCourier(
-  orderId: string,
-  courierId: string
-): Promise<void> {
-  if (!supabase) return;
-  await supabase
-    .from('orders')
-    .update({ courier_id: courierId, status: 'Dalam Pengantaran' })
-    .eq('order_id', orderId);
-}
-
 export async function apiInsertDeliveryLocation(
   orderId: string,
   coords: Coordinates
@@ -307,7 +211,7 @@ export async function apiInsertDeliveryLocation(
 }
 
 // ============================================================================
-// 5. REALTIME CHANNEL (LOKASI KURIR & STATUS ORDER)
+// 4. REALTIME CHANNEL (LOKASI KURIR & STATUS ORDER)
 // ============================================================================
 
 export function apiSubscribeRealtime(handlers: {
@@ -343,7 +247,7 @@ export function apiSubscribeRealtime(handlers: {
 }
 
 // ============================================================================
-// 6. API RUTE JALAN OSRM (OPENSTREETMAP ROUTING)
+// 5. API RUTE JALAN OSRM (OPENSTREETMAP ROUTING)
 // ============================================================================
 
 /**

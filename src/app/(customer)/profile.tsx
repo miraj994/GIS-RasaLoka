@@ -80,7 +80,7 @@ export default function CustomerProfileScreen() {
         <View style={styles.accountNotice}>
           <MaterialIcons name="info-outline" size={17} color={Palette.brandPrimary} />
           <Text style={styles.accountNoticeText}>
-            Untuk masuk sebagai Admin atau ganti akun, silakan tekan tombol Keluar terlebih dahulu.
+            Untuk berganti akun pelanggan, silakan tekan tombol Keluar terlebih dahulu.
           </Text>
         </View>
 

@@ -20,10 +20,6 @@ export default function IndexGate() {
     return <Redirect href="/login" />;
   }
 
-  if (user.role === 'admin') {
-    return <Redirect href="/(admin)" />;
-  }
-
   return <Redirect href="/(customer)" />;
 }
 

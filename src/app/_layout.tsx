@@ -26,12 +26,10 @@ export default function RootLayout() {
           <Stack.Screen name="index" />
           <Stack.Screen name="login" />
           <Stack.Screen name="(customer)" />
-          <Stack.Screen name="(admin)" />
           <Stack.Screen name="restaurant/[id]" />
           <Stack.Screen name="cart" />
           <Stack.Screen name="invoice/[orderId]" />
           <Stack.Screen name="tracking/[orderId]" />
-          <Stack.Screen name="admin/restaurant-form" />
         </Stack>
       </AppProvider>
     </SafeAreaProvider>

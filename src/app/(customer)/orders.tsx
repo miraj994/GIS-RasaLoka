@@ -1,7 +1,7 @@
 import { MaterialIcons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import React from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useState } from 'react';
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { OfflineBanner } from '@/components/OfflineBanner';
@@ -26,21 +26,41 @@ function statusBadgeStyle(status: OrderStatus) {
 
 export default function CustomerOrdersScreen() {
   const router = useRouter();
-  const { orders, restaurants } = useApp();
+  const { orders, restaurants, couriers, refreshData } = useApp();
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await refreshData();
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
       <OfflineBanner />
       <View style={styles.header}>
         <Text style={styles.title}>Pesanan Saya</Text>
-        <Text style={styles.subtitle}>Lihat bukti pembayaran atau lacak kurir di peta GIS</Text>
+        <Text style={styles.subtitle}>Status tersinkron real-time dengan Panel Web Admin</Text>
       </View>
 
       <ScrollView
         contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}>
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => void handleRefresh()}
+            tintColor={Palette.brandPrimary}
+          />
+        }>
         {orders.map((order) => {
           const resto = restaurants.find((r) => r.restaurant_id === order.restaurant_id);
+          const assignedCourier = order.courier_id
+            ? couriers.find((c) => c.courier_id === order.courier_id)
+            : null;
           const badge = statusBadgeStyle(order.status);
           return (
             <View key={order.order_id} style={styles.card}>
@@ -58,6 +78,13 @@ export default function CustomerOrdersScreen() {
                   {formatDistance(order.jarak_km)} • {order.alamat_pengiriman}
                 </Text>
               </View>
+              <Text style={styles.courierLine}>
+                {assignedCourier
+                  ? `Kurir: ${assignedCourier.nama} (${assignedCourier.plat_nomor})`
+                  : order.status === 'Dibatalkan'
+                  ? 'Pesanan dibatalkan oleh Admin'
+                  : 'Menunggu konfirmasi & penugasan kurir oleh Admin'}
+              </Text>
 
               <View style={styles.cardBottom}>
                 <Text style={styles.totalText}>
@@ -127,6 +154,7 @@ const styles = StyleSheet.create({
     backgroundColor: Palette.brandTint,
   },
   routeText: { flex: 1, fontSize: 12, fontWeight: '600', color: Palette.brandPrimary },
+  courierLine: { fontSize: 11, color: Palette.textSecondary, fontWeight: '500' },
   cardBottom: {
     flexDirection: 'row',
     justifyContent: 'space-between',

@@ -88,8 +88,31 @@ export async function apiFetchNearestRestaurants(
     radius_meters: radiusMeters,
   });
 
-  if (error || !Array.isArray(data) || data.length === 0) return null;
-  return data.map((r: Record<string, unknown>) => ({
+  if (!error && Array.isArray(data) && data.length > 0) {
+    return data.map((r: Record<string, unknown>) => ({
+      restaurant_id: String(r.restaurant_id),
+      nama: String(r.nama),
+      alamat: String(r.alamat),
+      kategori: String(r.kategori),
+      rating: Number(r.rating ?? 4.7),
+      jam_buka: String(r.jam_buka ?? '09:00 - 21:00'),
+      latitude: Number(r.latitude),
+      longitude: Number(r.longitude),
+      image_key: String(r.image_key ?? 'alas-daun'),
+      is_open: Boolean(r.is_open),
+      jarak_km: r.jarak_km !== undefined ? Number(r.jarak_km) : undefined,
+    }));
+  }
+
+  // Fallback jika GPS user berada >10 km dari UNLA sehingga RPC radius kosong:
+  // tetap muat seluruh restoran agar penambahan/edit dari Web Admin selalu sinkron
+  const { data: allData, error: allErr } = await supabase
+    .from('restaurants')
+    .select('*')
+    .order('nama', { ascending: true });
+
+  if (allErr || !Array.isArray(allData) || allData.length === 0) return null;
+  return allData.map((r: Record<string, unknown>) => ({
     restaurant_id: String(r.restaurant_id),
     nama: String(r.nama),
     alamat: String(r.alamat),
@@ -99,8 +122,8 @@ export async function apiFetchNearestRestaurants(
     latitude: Number(r.latitude),
     longitude: Number(r.longitude),
     image_key: String(r.image_key ?? 'alas-daun'),
+    foto_url: r.foto_url ? String(r.foto_url) : null,
     is_open: Boolean(r.is_open),
-    jarak_km: r.jarak_km !== undefined ? Number(r.jarak_km) : undefined,
   }));
 }
 
@@ -217,6 +240,7 @@ export async function apiInsertDeliveryLocation(
 export function apiSubscribeRealtime(handlers: {
   onDeliveryLocation: (row: DeliveryLocation) => void;
   onOrderUpdate: (row: Order) => void;
+  onCatalogChange?: () => void;
 }): () => void {
   if (!supabase) return () => {};
   const client = supabase;
@@ -237,6 +261,27 @@ export function apiSubscribeRealtime(handlers: {
       (payload) => {
         const updated = payload.new as Order | undefined;
         if (updated?.order_id) handlers.onOrderUpdate(updated);
+      }
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'restaurants' },
+      () => {
+        handlers.onCatalogChange?.();
+      }
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'foods' },
+      () => {
+        handlers.onCatalogChange?.();
+      }
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'couriers' },
+      () => {
+        handlers.onCatalogChange?.();
       }
     )
     .subscribe();

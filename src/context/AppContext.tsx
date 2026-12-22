@@ -9,6 +9,7 @@ import React, {
   useMemo,
   useState,
 } from 'react';
+import { AppState } from 'react-native';
 
 import { CAMPUS_CENTER } from '@/constants/theme';
 import {
@@ -268,10 +269,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [isHydrated, isOnline, refreshData]);
 
-  // Realtime subscription untuk update posisi kurir & status pesanan dari API Supabase
+  // Realtime subscription untuk update posisi kurir, status pesanan, serta katalog restoran & menu dari Web Admin
   useEffect(() => {
     if (!API_CONFIG.supabaseConfigured || !isOnline) return;
-    return apiSubscribeRealtime({
+    let catalogTimer: ReturnType<typeof setTimeout> | null = null;
+    const unsubscribe = apiSubscribeRealtime({
       onDeliveryLocation: (row) => {
         setDeliveryLocations((prev) => [
           row,
@@ -283,8 +285,37 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           prev.map((o) => (o.order_id === updated.order_id ? { ...o, ...updated } : o))
         );
       },
+      onCatalogChange: () => {
+        if (catalogTimer) clearTimeout(catalogTimer);
+        catalogTimer = setTimeout(() => {
+          void refreshData();
+        }, 300);
+      },
     });
-  }, [isOnline]);
+    return () => {
+      if (catalogTimer) clearTimeout(catalogTimer);
+      unsubscribe();
+    };
+  }, [isOnline, refreshData]);
+
+  // Sinkronisasi ulang saat aplikasi kembali aktif ke foreground & polling ringan tiap 12 detik
+  useEffect(() => {
+    if (!API_CONFIG.supabaseConfigured || !isOnline) return;
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        void refreshData();
+      }
+    });
+    const interval = setInterval(() => {
+      if (AppState.currentState === 'active') {
+        void refreshData();
+      }
+    }, 12000);
+    return () => {
+      sub.remove();
+      clearInterval(interval);
+    };
+  }, [isOnline, refreshData]);
 
   // Hitung jarak Haversine & urutkan restoran terdekat secara reaktif
   const restaurants = useMemo(() => {
@@ -475,7 +506,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         user_id: user?.user_id ?? null,
         customer_name: user?.nama ?? 'Mahasiswa UNLA',
         restaurant_id: cartRestaurant.restaurant_id,
-        courier_id: couriers[0]?.courier_id ?? null,
+        courier_id: null,
         tanggal: new Date().toISOString(),
         subtotal: cartSubtotal,
         ongkir: params.ongkir,
@@ -504,7 +535,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       clearCart();
       return { ok: true, order: newOrder };
     },
-    [isOnline, cart, cartRestaurant, cartSubtotal, user, couriers, orders, clearCart]
+    [isOnline, cart, cartRestaurant, cartSubtotal, user, orders, clearCart]
   );
 
   const updateOrderStatus = useCallback(
